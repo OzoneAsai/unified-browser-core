@@ -44,6 +44,7 @@ function decision(options: {
   return decideAutomaticHostRecovery({
     candidateLayout: candidate,
     candidateCheckpoint: checkpoint(options.checkpointIDs ?? ["a", "b", "c"]),
+    persistedBrowserCheckpoint: checkpoint(["a", "b", "c"]),
     candidateCreatedAt: options.createdAt ?? now - 4_000,
     diskLayout: disk,
     diskModifiedAt: options.hostModified === undefined ? now - 12_000 : options.hostModified,
@@ -68,6 +69,20 @@ changedHost.main.children[0]!.children[0]!.state.state.url = "https://newer.exam
 assert.equal(decision({ stored: changedHost }).restore, false);
 assert.equal(decision({ createdAt: now - 95 * 24 * 60 * 60_000 }).restore, false);
 assert.equal(decision({ candidate: layout(["a", "b", "c"]), checkpointIDs: ["a", "b"] }).restore, false);
+const newerBrowserState = checkpoint(["a", "b", "c"]);
+newerBrowserState.leaves[0]!.url = "https://newer-user-work.example/";
+assert.equal(decideAutomaticHostRecovery({
+  candidateLayout: layout(["a", "b", "c"], ["Work.md"]),
+  candidateCheckpoint: checkpoint(["a", "b", "c"]),
+  persistedBrowserCheckpoint: newerBrowserState,
+  candidateCreatedAt: now - 4_000,
+  diskLayout: layout(["a", "b"], ["Work.md"]),
+  diskModifiedAt: now - 12_000,
+  currentLayout: layout(["a", "b"], ["Work.md"]),
+  now, startupMode: "restore",
+}).reason, "checkpoint-newer-or-divergent",
+  "The automatic layout may not replace more recent browser navigation");
+
 const popup = layout(["a", "b", "c"]);
 (popup.floating as unknown[]).push({ type: "window", x: -1600, children: [
   { type: "tabs", currentTab: 0, children: [markdown("Popout.md")] },
@@ -90,6 +105,7 @@ for (let seed = 1; seed <= 8; seed++) {
     const result = decideAutomaticHostRecovery({
       candidateLayout: full,
       candidateCheckpoint: checkpoint(ids),
+      persistedBrowserCheckpoint: checkpoint(ids),
       candidateCreatedAt: now - 4_000,
       diskLayout: disk,
       diskModifiedAt: now - (isNewerHost ? 1_000 : 12_000),
