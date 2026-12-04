@@ -48,7 +48,7 @@ import type {
   HistoryGraphState,
   PermissionDecision,
 } from "./core/model";
-import { cloneSessionCheckpoint, pendingSessionLeaves } from "./core/session-restore";
+import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
 import { BROWSER_VIEW_TYPE, BrowserView } from "./ui/browser-view";
@@ -153,6 +153,19 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     }
     this.addCommand({ id: "open-passwords", name: t("Open password vault"), callback: () => this.openBrowser({ url: "browser://passwords" }) });
     this.addCommand({ id: "lock-passwords", name: t("Lock password vault"), callback: () => this.passwords.lock() });
+    this.addCommand({
+      id: "inspect-session-recovery",
+      name: t("Inspect browser session recovery"),
+      callback: () => {
+        const plan = this.currentSessionReconciliationPlan();
+        new Notice(
+          `Browser session: ${plan.equivalent.length} matched, ${plan.missing.length} missing, ` +
+          `${plan.divergent.length} conflicting, ${plan.unverified.length} unverified, ` +
+          `${plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length} duplicates.`,
+          10000,
+        );
+      },
+    });
     this.homeAdapter = new ObsidianHomeAdapter(this.app);
     this.registerMarkdownCodeBlockProcessor("ubc-search-bar", (source, el, ctx) => {
       ctx.addChild(new EmbeddedHomeSearch(el, this, source));
@@ -1179,18 +1192,23 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     await this.core.flush();
   }
 
-  private pendingPreviousSessionLeaves() {
-    const liveRepresentations = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).flatMap((leaf) => {
+  private currentSessionReconciliationPlan() {
+    const liveRepresentations = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).map((leaf) => {
+      // A deferred view has not constructed a BrowserView: ask Obsidian for its saved state.
       const state = (leaf.view instanceof BrowserView
         ? leaf.view.getState()
-        : leaf.getViewState().state) as BrowserLeafViewState;
-      if (!state?.lifecycleId) return [];
-      return [{
-        lifecycleId: state.lifecycleId,
-        restoredFromLeafId: state.sessionSourceLeafId ?? state.restoredFromLeafId,
-      }];
+        : leaf.getViewState().state) as BrowserLeafViewState | undefined;
+      return {
+        lifecycleId: state?.lifecycleId ?? "",
+        restoredFromLeafId: state?.sessionSourceLeafId ?? state?.restoredFromLeafId,
+        state,
+      };
     });
-    return pendingSessionLeaves(this.previousSessionCheckpoint, liveRepresentations);
+    return planSessionReconciliation(this.previousSessionCheckpoint, liveRepresentations);
+  }
+
+  private pendingPreviousSessionLeaves() {
+    return this.currentSessionReconciliationPlan().missing;
   }
 
   applyTabStyle(): void {

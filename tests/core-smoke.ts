@@ -32,7 +32,7 @@ import { ObsidianCommandAdapter } from "../src/adapters/obsidian-commands";
 import { buildWebContentMenuEntries } from "../src/ui/web-content-menu-model";
 import { ElectronContextMenuAdapter } from "../src/adapters/electron-context-menu";
 import { resolveGuestWebContents } from "../src/adapters/electron-compat";
-import { cloneSessionCheckpoint, pendingSessionLeaves } from "../src/core/session-restore";
+import { cloneSessionCheckpoint, pendingSessionLeaves, planSessionReconciliation, differingSessionFields } from "../src/core/session-restore";
 import { normalizeObsidianBookmarkItems } from "../src/adapters/obsidian-bookmarks";
 import { WebViewerBookmarksAdapter, normalizeWebViewerBookmarks } from "../src/adapters/webviewer-bookmarks";
 import { parseHomeFilter, matchesHomeFilter, safeHomeNoteName } from "../src/home/search-model";
@@ -191,6 +191,108 @@ assert.deepEqual(
   [],
   "deferred as well as live workspace leaves must suppress duplicate restoration",
 );
+// A single source identity may be represented, missing, divergent, or unverified.
+// URL/title are different kinds of state: a volatile title never justifies a
+// recovery overwrite, but a stale URL or navigation history must be detected.
+const completeA = {
+  lifecycleId: "new-a",
+  restoredFromLeafId: "leaf-a",
+  state: {
+    url: "https://example.com/a", containerId: "default", pinned: false,
+    manualRetention: "default" as const,
+    transientHistory: [{ kind: "web" as const, url: "https://example.com/a", title: "New title" }],
+    transientIndex: 0,
+  },
+};
+const completeB = {
+  lifecycleId: "leaf-b",
+  state: { url: "browser://history", containerId: "default", pinned: true,
+    manualRetention: "preserve" as const, internalSurface: "history" as const },
+};
+const happyPlan = planSessionReconciliation(frozenSessionCheckpoint, [completeA, completeB]);
+assert.deepEqual(happyPlan.missing, []);
+assert.deepEqual(happyPlan.equivalent, ["leaf-a", "leaf-b"]);
+assert.deepEqual(happyPlan.divergent, []);
+assert.deepEqual(happyPlan.duplicateCheckpointSourceIds, ["leaf-b"],
+  "Duplicate checkpoint entries are an independent data quality finding");
+assert.equal(happyPlan.invalidCheckpointCount, 0);
+assert.deepEqual(
+  differingSessionFields(frozenSessionCheckpoint.leaves[0]!, {
+    url: "https://older.example/", containerId: "default", pinned: true,
+    transientHistory: [{ kind: "web", url: "https://older.example/" }],
+  }),
+  ["url", "pinned", "transientHistory"],
+  "The comparison covers restorable state, ignoring transient titles",
+);
+const stalePlan = planSessionReconciliation(frozenSessionCheckpoint, [{
+  ...completeA, state: { ...completeA.state, url: "https://stale.example/" },
+}, completeB]);
+assert.equal(stalePlan.divergent.length, 1);
+assert.deepEqual(stalePlan.divergent[0]?.fields, ["url"]);
+assert.deepEqual(stalePlan.missing, [], "Never create a duplicate tab to resolve a URL disagreement");
+const unknownPlan = planSessionReconciliation(frozenSessionCheckpoint, [
+  { lifecycleId: "leaf-a", state: { containerId: "default" } },
+  completeB,
+]);
+assert.deepEqual(unknownPlan.unverified, ["leaf-a"]);
+assert.equal(unknownPlan.missing.length, 0);
+const unidentifiedPlan = planSessionReconciliation(frozenSessionCheckpoint, [
+  { lifecycleId: "", state: { url: "https://example.com/a" } },
+]);
+assert.equal(unidentifiedPlan.unidentifiedLiveCount, 1);
+assert.deepEqual(unidentifiedPlan.missing, []);
+assert.deepEqual(unidentifiedPlan.unverified, ["leaf-a", "leaf-b"],
+  "Unknown deferred leaves block speculative duplicate tab openings");
+const collidedPlan = planSessionReconciliation(frozenSessionCheckpoint, [
+  completeA,
+  { lifecycleId: "leaf-a", state: { url: "https://example.com/a", containerId: "default" } },
+  completeB,
+]);
+assert.deepEqual(collidedPlan.duplicateLiveSourceIds, ["leaf-a"]);
+assert.deepEqual(collidedPlan.missing, []);
+const invalidCheckpointPlan = planSessionReconciliation({
+  capturedAt: 0,
+  leaves: [{ ...frozenSessionCheckpoint.leaves[0]!, sourceLifecycleId: "" },
+    { ...frozenSessionCheckpoint.leaves[0]!, url: "" }],
+}, []);
+assert.equal(invalidCheckpointPlan.invalidCheckpointCount, 2);
+assert.deepEqual(invalidCheckpointPlan.missing, []);
+
+// Seeded, deterministic mutation matrix: all sources belong to one coherent
+// state model, without tacking on special cases for each observed incident.
+for (let seed = 1; seed <= 8; seed++) {
+  let randomState = seed >>> 0;
+  const rand = () => {
+    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
+    return randomState;
+  };
+  const examples = Array.from({ length: 80 }, (_, i) => ({
+    sourceLifecycleId: "case-" + i,
+    url: "https://example.com/" + i,
+    containerId: "default",
+    pinned: false,
+    manualRetention: "default" as const,
+  }));
+  for (let run = 0; run < 24; run++) {
+    const observations = examples.map((entry) => {
+      const mode = rand() % 5;
+      return mode === 0 ? null : {
+        lifecycleId: entry.sourceLifecycleId,
+        state: {
+          url: mode === 1 ? "https://older.example/" : entry.url,
+          containerId: "default", pinned: mode === 2,
+          manualRetention: "default" as const,
+        },
+      };
+    }).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    const plan = planSessionReconciliation({ capturedAt: 0, leaves: examples }, observations);
+    assert.equal(plan.missing.length + plan.divergent.length + plan.equivalent.length, examples.length,
+      "Every source must have exactly one outcome");
+    assert.equal(plan.unverified.length, 0);
+    assert.equal(plan.duplicateLiveSourceIds.length, 0);
+  }
+}
+
 const storageBackend = new ManagedWebviewBackend();
 const storageCalls: string[] = [];
 const storageSession = {
