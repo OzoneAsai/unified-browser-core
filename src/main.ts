@@ -50,6 +50,7 @@ import type {
 } from "./core/model";
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
+import { WorkspaceContinuityScheduler } from "./core/workspace-continuity-scheduler";
 import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
@@ -110,6 +111,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private sessionRecoveryArchive!: SessionRecoveryArchive;
   private hostWorkspaceArchive!: HostWorkspaceArchive;
   private manualRecoveryInProgress = false;
+  private continuityScheduler?: WorkspaceContinuityScheduler;
+  private lastAutomaticWorkspaceKey?: string;
+  private automaticGenerationsSincePrune = 0;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -133,6 +137,52 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     };
   }
 
+  /**
+   * Capture the current working environment without asking or interrupting
+   * the user. Obsidian remains the only writer of workspace.json; this is an
+   * independent, versioned continuity record and a normal save request.
+   */
+  private async saveCurrentWorkspaceAutomatically(): Promise<void> {
+    if (!this.sessionCheckpointArmed || this.layoutInitializationInProgress
+      || !this.app.workspace.layoutReady || this.unloading) return;
+    const currentLayout = this.app.workspace.getLayout();
+    this.captureSessionCheckpoint();
+    const checkpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
+    const pair = assessHostBrowserPair(currentLayout, checkpoint);
+    if (pair.missingInHost || pair.divergent || pair.unverified || pair.unrepresentedHost
+      || pair.duplicateSourceCount || pair.invalidCheckpointCount) {
+      // During deferred hydration or concurrent tab changes, wait for a
+      // coherent observation. Never archive a misleading 'good' generation.
+      return;
+    }
+    const candidateId = HostWorkspaceArchive.semanticId(currentLayout, checkpoint);
+    if (this.lastAutomaticWorkspaceKey === candidateId) return;
+
+    // UBC state is durable before the paired snapshot is published.
+    // Request normal host persistence, never force the debounced writer.
+    void this.app.workspace.requestSaveLayout();
+    await this.core.flush();
+
+    // A tab can navigate/close while flush is in flight. Revalidate the
+    // snapshot instead of publishing an internally stale cross-app pair.
+    if (this.unloading || HostWorkspaceArchive.semanticId(
+      this.app.workspace.getLayout(), this.core.state.sessionCheckpoint,
+    ) !== candidateId) {
+      this.continuityScheduler?.changed();
+      return;
+    }
+    const written = await this.hostWorkspaceArchive.archive(
+      currentLayout, checkpoint, "automatic",
+    );
+    this.lastAutomaticWorkspaceKey = candidateId;
+    if (written.created && ++this.automaticGenerationsSincePrune >= 8) {
+      this.automaticGenerationsSincePrune = 0;
+      // Retention is a maintenance operation, never a prerequisite for save.
+      void this.hostWorkspaceArchive.pruneAutomatic().catch((error) =>
+        console.warn("Unified Browser Core: recovery archive maintenance failed", error));
+    }
+  }
+
   scheduleSessionCheckpoint(delayMs = 250): void {
     if (this.unloading || !this.sessionCheckpointArmed) return;
     if (this.sessionCheckpointTimer !== undefined) {
@@ -142,6 +192,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       this.sessionCheckpointTimer = undefined;
       if (this.unloading) return;
       this.captureSessionCheckpoint();
+      this.continuityScheduler?.changed();
       // BrowserView mutates its own URL/title without calling setViewState.
       // Persist Obsidian's workspace representation alongside our checkpoint,
       // otherwise the reopened tab can have an older address than our history.
@@ -164,6 +215,14 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     this.hostWorkspaceArchive = new HostWorkspaceArchive(
       join(userDataDirectory, "ubc-host-workspace-recovery", vaultKey),
     );
+    this.continuityScheduler = new WorkspaceContinuityScheduler({
+      now: () => Date.now(),
+      setTimeout: (fn, delay) => window.setTimeout(fn, delay),
+      clearTimeout: (id) => window.clearTimeout(id),
+      setInterval: (fn, delay) => window.setInterval(fn, delay),
+      clearInterval: (id) => window.clearInterval(id),
+    }, () => this.saveCurrentWorkspaceAutomatically(), undefined,
+    (error) => console.warn("Unified Browser Core: automatic workspace continuity failed", error));
     this.passwords = new PasswordVault(join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "password-vault.json"));
     await this.passwords.load();
     this.register(() => this.passwords.dispose());
@@ -851,12 +910,14 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         }
         if (this.ensureHomeTakeoverArmed()) void this.replaceMostRecentEmptyLeafWithHome();
         this.scheduleSessionCheckpoint();
+        this.continuityScheduler?.changed();
         this.applyTabStyle();
       }),
     );
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         if (leaf) this.tabStripAdapter.revealActiveTab(leaf);
+        this.continuityScheduler?.changed();
         if (this.ensureHomeTakeoverArmed() && leaf?.view.getViewType() === "empty") {
           void this.replaceEmptyLeafWithHome(leaf);
           return;
@@ -936,6 +997,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       }
       this.sessionCheckpointArmed = true;
       this.captureSessionCheckpoint();
+      this.continuityScheduler?.start();
       void this.app.workspace.requestSaveLayout();
       if (startup === "restore" && this.previousSessionCheckpoint.leaves.length > 0) {
         // The host can still settle deferred workspace leaves after the first
@@ -964,6 +1026,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private prepareForShutdown(): void {
     if (this.unloading) return;
     this.unloading = true;
+    this.continuityScheduler?.stop();
     if (this.initialSessionReconcileTimer !== undefined) {
       window.clearTimeout(this.initialSessionReconcileTimer);
       this.initialSessionReconcileTimer = undefined;
@@ -972,8 +1035,11 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       window.clearTimeout(this.sessionCheckpointTimer);
       this.sessionCheckpointTimer = undefined;
     }
-    const liveBrowserLeaves = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE);
-    if (liveBrowserLeaves.length > 0) this.captureSessionCheckpoint();
+    // A user can intentionally close every browser tab. Preserve the
+    // resulting empty checkpoint once initial workspace hydration is complete.
+    if (this.sessionCheckpointArmed && !this.layoutInitializationInProgress) {
+      this.captureSessionCheckpoint();
+    }
   }
 
   async replaceMostRecentEmptyLeafWithHome(): Promise<boolean> {
