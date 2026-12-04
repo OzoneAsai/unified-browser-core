@@ -115,6 +115,13 @@ try {
     outfile: autoRecoveryPolicyBundle,
   });
   await import(pathToFileURL(autoRecoveryPolicyBundle).href);
+  const autoRecoveryActionBundle = join(dir, "automatic-host-recovery-action.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/automatic-host-recovery-action-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: autoRecoveryActionBundle,
+  });
+  await import(pathToFileURL(autoRecoveryActionBundle).href);
   const pickerOutfile = join(dir, "folder-picker.mjs");
   await esbuild.build({
     entryPoints: ["tests/bookmark-folder-picker.ts"], bundle: true, platform: "node", format: "esm", target: "node22", outfile: pickerOutfile,
