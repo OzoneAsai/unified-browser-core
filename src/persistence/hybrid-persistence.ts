@@ -278,21 +278,7 @@ export class HybridBrowserPersistence {
       restoreCapsules: state.restoreCapsules,
       formRecovery: state.formRecovery,
     };
-    const lightweight: PersistedLightState = {
-      version: state.version,
-      settings: state.settings,
-      siteZoom: state.siteZoom,
-      containers: state.containers,
-      siteContainerRules: state.siteContainerRules,
-      bookmarks: state.bookmarks,
-      permissions: state.permissions,
-      formRecoveryPolicies: state.formRecoveryPolicies,
-      sessionCheckpoint: state.sessionCheckpoint,
-      surfingMigration: state.surfingMigration,
-      __hybridRevision: revision,
-      __hybridHeavyFallback: false,
-    };
-
+    const lightweight = serializeLightweightState(state, revision);
     if (await this.saveHeavy({ revision, state: heavy })) {
       try {
         await this.dataPort.save(lightweight);
@@ -509,6 +495,27 @@ export class HybridBrowserPersistence {
     if (!key.startsWith(prefix)) return false;
     return /^\d+$/.test(key.slice(prefix.length));
   }
+}
+
+/** Materialize every lightweight domain before the IndexedDB heavy-state commit.
+ * Keep this mapping exhaustive for state excluded from HeavyState. */
+export function serializeLightweightState(state: BrowserCoreState, revision: number): PersistedLightState {
+  return {
+    version: state.version,
+    settings: state.settings,
+    siteZoom: state.siteZoom,
+    containers: state.containers,
+    siteContainerRules: state.siteContainerRules,
+    bookmarks: state.bookmarks,
+    permissions: state.permissions,
+    formRecoveryPolicies: state.formRecoveryPolicies,
+    sessionCheckpoint: state.sessionCheckpoint,
+    surfingMigration: state.surfingMigration,
+    vaultBookmarkMirror: state.vaultBookmarkMirror,
+    browserTabTree: state.browserTabTree,
+    __hybridRevision: revision,
+    __hybridHeavyFallback: false,
+  };
 }
 
 function normalizeHeavyEnvelope(value: unknown): HeavyEnvelope | null {
