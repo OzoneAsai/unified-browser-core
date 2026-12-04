@@ -60,7 +60,7 @@ import { promptPermission } from "./ui/permission-prompt";
 import { confirmAction } from "./ui/confirm-modal";
 import { TabSearchModal } from "./ui/tab-search-modal";
 import { HybridBrowserPersistence, type HistoryVersionSummary } from "./persistence/hybrid-persistence";
-import { SessionRecoveryArchive } from "./persistence/session-recovery-archive";
+import { SessionRecoveryArchive, semanticSessionFingerprint } from "./persistence/session-recovery-archive";
 import { chooseSessionRecoveryPoint } from "./ui/session-recovery-picker";
 import type { WebviewElement } from "./ui/webview-types";
 import { PasswordVault } from "./passwords/vault";
@@ -1447,7 +1447,14 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         transientIndex: state.transientIndex,
       }];
     });
-    this.core.setSessionCheckpoint({ capturedAt: Date.now(), leaves });
+    // The watchdog also calls this method. Avoid changing capturedAt and
+    // forcing a plugin data write when only time or volatile page titles differ.
+    // Closing all browser tabs is a real state transition and is persisted.
+    const previous = this.core.state.sessionCheckpoint;
+    const next = { capturedAt: Date.now(), leaves };
+    if (semanticSessionFingerprint(previous) !== semanticSessionFingerprint(next)) {
+      this.core.setSessionCheckpoint(next);
+    }
   }
 
   async restorePreviousSession(notify: boolean): Promise<void> {
