@@ -20,7 +20,7 @@ import { SiteZoomStore } from "../src/core/site-zoom-store";
 import { MAIN_RUNTIME_SOURCE, normalizePopupDisposition } from "../src/adapters/electron-window-open";
 import { isExternalAppLink } from "../src/navigation/external-app-link";
 import { guestBrowserShortcut } from "../src/adapters/guest-keyboard";
-import { HybridBrowserPersistence } from "../src/persistence/hybrid-persistence";
+import { HybridBrowserPersistence, serializeLightweightState } from "../src/persistence/hybrid-persistence";
 import { classifyInPageNavigation } from "../src/history/navigation-classifier";
 import { ElectronNavigationHistoryAdapter } from "../src/adapters/electron-navigation-history";
 import { resolveTabLayoutPolicy } from "../src/tabs/tab-layout-policy";
@@ -1617,6 +1617,40 @@ const hybrid = new HybridBrowserPersistence("smoke", {
   save: async (value) => { persistedFallback = value; },
 });
 const persistenceState = BrowserCore.normalize(null);
+// The normal IndexedDB-backed save uses lightweight serialization, unlike the
+// fallback path. Assert that both UI configuration domains survive that path.
+persistenceState.vaultBookmarkMirror = { enabled: true, publishedIds: ["vault-bookmark-1"] };
+persistenceState.browserTabTree = {
+  groups: [{ id: "group-1", name: "Research", collapsed: false }],
+  tabToGroup: { "tab-1": "group-1" },
+  tabOrder: ["tab-1"],
+  savedWorkspaces: {
+    "Daily": {
+      savedAt: 1234,
+      groups: [{ id: "group-1", name: "Research", collapsed: false }],
+      tabs: [{
+        id: "tab-1", url: "https://example.com/", title: "Example",
+        containerId: "default", pinned: false, groupId: "group-1",
+      }],
+    },
+  },
+};
+const lightState = serializeLightweightState(persistenceState, 12345);
+const heavyStateKeys = new Set(["history", "restoreCapsules", "formRecovery"]);
+assert.deepEqual(
+  Object.keys(lightState).filter((key) => !key.startsWith("__")).sort(),
+  Object.keys(persistenceState).filter((key) => !heavyStateKeys.has(key)).sort(),
+  "Every BrowserCoreState domain must be assigned to heavy or lightweight persistence",
+);
+assert.equal(lightState.__hybridRevision, 12345);
+assert.equal(lightState.__hybridHeavyFallback, false);
+assert.deepEqual(lightState.vaultBookmarkMirror, persistenceState.vaultBookmarkMirror);
+assert.deepEqual(lightState.browserTabTree, persistenceState.browserTabTree);
+const lightweightReload = BrowserCore.normalize(lightState);
+assert.deepEqual(lightweightReload.vaultBookmarkMirror, persistenceState.vaultBookmarkMirror,
+  "Vault bookmark mirroring must survive normal persisted-state reloads");
+assert.deepEqual(lightweightReload.browserTabTree, persistenceState.browserTabTree,
+  "Tab groups, tab order and saved browser workspaces must survive reloads");
 persistenceState.history.leaves.persisted = {
   id: "persisted",
   openedAt: 1,
