@@ -1030,6 +1030,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       const outcome = await applyProvenAutomaticHostRecovery({
         candidateLayout: saved.layout,
         candidateCheckpoint: saved.checkpoint,
+        persistedBrowserCheckpoint: this.previousSessionCheckpoint,
         candidateCreatedAt: saved.archivedAt,
         diskLayout,
         diskModifiedAt,
