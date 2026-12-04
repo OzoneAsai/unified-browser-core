@@ -402,8 +402,15 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
             checkpoint,
             observe: () => this.liveSessionRepresentations(),
             backup: async () => {
-              // Current work is durably preserved before the first new tab.
-              await this.sessionRecoveryArchive.archive(this.core.state.sessionCheckpoint, "manual");
+              // Both browser state and its host pane placement are preserved
+              // automatically; no second confirmation or user action needed.
+              this.captureSessionCheckpoint();
+              await this.core.flush();
+              const current = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
+              await this.sessionRecoveryArchive.archive(current, "manual");
+              await this.hostWorkspaceArchive.archive(
+                this.app.workspace.getLayout(), current, "manual",
+              );
             },
             open: async (saved) => {
               const leaf = await this.openBrowser({
