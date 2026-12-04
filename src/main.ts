@@ -104,6 +104,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private surfingMigrationRunning = false;
   private previousSessionCheckpoint: BrowserSessionCheckpoint = { capturedAt: 0, leaves: [] };
   private sessionRecoveryArchive!: SessionRecoveryArchive;
+  private manualRecoveryInProgress = false;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -165,12 +166,14 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       name: t("Inspect browser session recovery"),
       callback: () => {
         const plan = this.currentSessionReconciliationPlan();
-        new Notice(
-          `Browser session: ${plan.equivalent.length} matched, ${plan.missing.length} missing, ` +
-          `${plan.divergent.length} conflicting, ${plan.unverified.length} unverified, ` +
-          `${plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length} duplicates.`,
-          10000,
-        );
+        new Notice(t(
+          "Browser session: {matched} matched, {missing} missing, {conflicting} conflicting, {unverified} unverified, {duplicates} duplicates.",
+          {
+            matched: plan.equivalent.length, missing: plan.missing.length,
+            conflicting: plan.divergent.length, unverified: plan.unverified.length,
+            duplicates: plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length,
+          },
+        ), 10000);
       },
     });
     this.addCommand({
@@ -210,6 +213,11 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       id: "recover-missing-session-tabs",
       name: t("Recover missing tabs from a saved browser session"),
       callback: async () => {
+        if (this.manualRecoveryInProgress) {
+          new Notice(t("Browser session recovery is already running."));
+          return;
+        }
+        this.manualRecoveryInProgress = true;
         try {
           if (!this.app.workspace.layoutReady) return;
           const summaries = await this.sessionRecoveryArchive.list();
@@ -273,6 +281,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         } catch (error) {
           console.warn("Unified Browser Core: browser session recovery failed", error);
           new Notice(t("Browser session recovery could not be completed."));
+        } finally {
+          this.manualRecoveryInProgress = false;
         }
       },
     });
