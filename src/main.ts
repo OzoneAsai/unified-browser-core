@@ -1652,9 +1652,12 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         leaf.setPinned(saved.pinned);
       }
     } finally {
-      if (!notify && activeBefore && this.app.workspace.activeLeaf !== activeBefore
-        && this.app.workspace.getLeafById(activeBefore.id) === activeBefore) {
-        this.app.workspace.setActiveLeaf(activeBefore, { focus: false });
+      if (!notify && activeBefore && this.app.workspace.activeLeaf !== activeBefore) {
+        let stillPresent = false;
+        this.app.workspace.iterateAllLeaves((leaf) => {
+          if (leaf === activeBefore) stillPresent = true;
+        });
+        if (stillPresent) this.app.workspace.setActiveLeaf(activeBefore, { focus: false });
       }
     }
     if (notify) new Notice(t("Restored {v0} browser tab(s).", { v0: leavesToRestore.length }));
