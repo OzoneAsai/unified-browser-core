@@ -68,6 +68,7 @@ import { PasswordVault } from "./passwords/vault";
 import { FileSystemAdapter } from "obsidian";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { resolveElectronRemote } from "./adapters/electron-compat";
@@ -207,15 +208,15 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   async onload(): Promise<void> {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Password vault requires a local desktop vault");
-    this.sessionRecoveryArchive = new SessionRecoveryArchive(join(
-      adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "recovery-checkpoints",
-    ));
-    // Prefer Electron's machine-local userData to avoid automatically syncing
-    // private host workspace snapshots with a Vault's .obsidian folder.
-    // Keep separate namespaces for independent Vaults on the same computer.
+    // Snapshots contain browser URLs, histories and other plugins' view
+    // state. Keep both archives machine-local rather than under the synced
+    // Vault. Electron userData is preferred; the home-dir fallback is local.
     const userDataDirectory = resolveElectronRemote()?.app?.getPath?.("userData")
-      ?? join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+      ?? join(homedir(), ".ubc-workspace-continuity");
     const vaultKey = createHash("sha256").update(adapter.getBasePath(), "utf8").digest("hex").slice(0, 24);
+    this.sessionRecoveryArchive = new SessionRecoveryArchive(
+      join(userDataDirectory, "ubc-browser-session-recovery", vaultKey),
+    );
     this.hostWorkspaceArchive = new HostWorkspaceArchive(
       join(userDataDirectory, "ubc-host-workspace-recovery", vaultKey),
     );
@@ -392,11 +393,10 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
             new Notice(t("No missing tabs to recover. Existing tabs will not be overwritten."));
             return;
           }
-          const confirmed = await confirmAction(this.app,
-            t("Recover missing browser tabs"),
-            t("{count} missing browser tab(s) can be reopened. Existing tabs will not be replaced. Original window positions may not be restored.", { count: plan.missing.length }),
-            t("Open missing tabs"));
-          if (!confirmed || this.unloading) return;
+          // The command itself is an explicit recovery request. A second
+          // confirmation would only interrupt the user; recovery is already
+          // non-destructive and saves the current state before opening tabs.
+          if (this.unloading) return;
           const result = await recoverMissingSessionTabs({
             checkpoint,
             observe: () => this.liveSessionRepresentations(),
