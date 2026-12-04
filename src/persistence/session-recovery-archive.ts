@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserSessionCheckpoint } from "../core/model";
 import { cloneSessionCheckpoint } from "../core/session-restore";
@@ -90,7 +90,7 @@ export class SessionRecoveryArchive {
     const immutable = cloneSessionCheckpoint(checkpoint);
     const fingerprint = semanticSessionFingerprint(immutable);
     const filename = `checkpoint-${reason}-${fingerprint}.json`;
-    await mkdir(this.root, { recursive: true });
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
     const existing = await this.read(filename);
     if (existing) return { summary: this.summary(existing), created: false };
 
@@ -115,7 +115,7 @@ export class SessionRecoveryArchive {
     const staging = join(this.root, `.pending-${randomUUID()}.tmp`);
     let created = false;
     try {
-      const file = await open(staging, "wx");
+      const file = await open(staging, "wx", 0o600);
       try {
         await file.writeFile(encoded, { encoding: "utf8" });
         await file.sync();
@@ -165,7 +165,12 @@ export class SessionRecoveryArchive {
   private async read(filename: string): Promise<ArchivedSessionCheckpoint | null> {
     if (!ARCHIVE_NAME.test(filename)) return null;
     try {
-      const bytes = await readFile(join(this.root, filename));
+      const path = join(this.root, filename);
+      const info = await lstat(path);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_CHECKPOINT_BYTES) {
+        return null;
+      }
+      const bytes = await readFile(path);
       if (bytes.length > MAX_CHECKPOINT_BYTES || bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))) {
         return null;
       }
