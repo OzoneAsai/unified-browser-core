@@ -48,6 +48,8 @@ const checkpoint = {
     containerId: "default",
     pinned: false,
     manualRetention: "default" as const,
+    transientHistory: [{ kind: "web" as const, url: "https://example.test/" + id }],
+    transientIndex: 0,
   })),
 };
 const coherent = assessHostBrowserPair(before, checkpoint);
