@@ -87,6 +87,13 @@ try {
     outfile: recoveryActionsBundle,
   });
   await import(pathToFileURL(recoveryActionsBundle).href);
+  const hostLayoutBundle = join(dir, "host-layout-projection.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/host-layout-projection-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: hostLayoutBundle,
+  });
+  await import(pathToFileURL(hostLayoutBundle).href);
   const pickerOutfile = join(dir, "folder-picker.mjs");
   await esbuild.build({
     entryPoints: ["tests/bookmark-folder-picker.ts"], bundle: true, platform: "node", format: "esm", target: "node22", outfile: pickerOutfile,
