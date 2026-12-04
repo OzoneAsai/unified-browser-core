@@ -1,4 +1,5 @@
 import { FuzzySuggestModal, type App } from "obsidian";
+import { t } from "../i18n";
 import type { SessionArchiveSummary } from "../persistence/session-recovery-archive";
 
 /**
@@ -25,8 +26,8 @@ class SessionRecoveryPointPicker extends FuzzySuggestModal<SessionArchiveSummary
     private readonly resolveChoice: (point: SessionArchiveSummary | undefined) => void,
   ) {
     super(app);
-    this.setPlaceholder("Select a saved browser session");
-    this.emptyStateText = "No saved browser sessions";
+    this.setPlaceholder(t("Select a saved browser session"));
+    this.emptyStateText = t("No saved browser sessions");
   }
 
   getItems(): SessionArchiveSummary[] {
@@ -34,8 +35,8 @@ class SessionRecoveryPointPicker extends FuzzySuggestModal<SessionArchiveSummary
   }
 
   getItemText(point: SessionArchiveSummary): string {
-    const source = point.reason === "manual" ? "Manual" : "Startup";
-    return `${new Date(point.archivedAt).toLocaleString()} · ${point.leafCount} tabs · ${source}`;
+    const source = point.reason === "manual" ? t("Manual") : t("Startup");
+    return `${new Date(point.archivedAt).toLocaleString()} · ${t("{count} tabs", { count: point.leafCount })} · ${source}`;
   }
 
   onChooseItem(point: SessionArchiveSummary): void {
