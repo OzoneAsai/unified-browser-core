@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { BrowserSessionCheckpoint } from "./model";
+import { planSessionReconciliation, type LiveSessionRepresentation } from "./session-restore";
 
 /** Non-mutating projection of Obsidian's workspace.getLayout() result.
  * All identity-bearing paths and URLs remain private; public summaries contain
@@ -217,5 +219,66 @@ export function compareHostWorkspaces(
     missingBrowserLeaves, missingForeignLeaves, ambiguousIdentities,
     popupLeafCountChanged: previous.floatingLeafCount !== current.floatingLeafCount,
     windowContainerCountChanged: previous.windowContainerCount !== current.windowContainerCount,
+  };
+}
+
+export interface HostBrowserPairAssessment {
+  hostBrowserLeaves: number;
+  checkpointLeaves: number;
+  matched: number;
+  missingInHost: number;
+  divergent: number;
+  unverified: number;
+  unrepresentedHost: number;
+  duplicateSourceCount: number;
+  invalidCheckpointCount: number;
+}
+
+/**
+ * Cross-check the two independently saved state domains without claiming that
+ * matching identities alone prove the session was what the user wanted.
+ */
+export function assessHostBrowserPair(
+  layout: Record<string, unknown>,
+  checkpoint: BrowserSessionCheckpoint,
+): HostBrowserPairAssessment {
+  const live: LiveSessionRepresentation[] = [];
+  function walk(node: unknown): void {
+    if (Array.isArray(node)) {
+      for (const part of node) walk(part);
+      return;
+    }
+    if (!isRecord(node)) return;
+    if (node.type === "leaf") {
+      const { viewType, state } = viewData(node);
+      if (viewType !== "unified-browser-core-view") return;
+      live.push({
+        lifecycleId: typeof state.lifecycleId === "string" ? state.lifecycleId : "",
+        restoredFromLeafId: typeof state.sessionSourceLeafId === "string"
+          ? state.sessionSourceLeafId
+          : typeof state.restoredFromLeafId === "string" ? state.restoredFromLeafId : undefined,
+        state: state as LiveSessionRepresentation["state"],
+      });
+      return;
+    }
+    walk(node.children);
+  }
+  for (const region of REGIONS) walk(layout[region]);
+  const plan = planSessionReconciliation(checkpoint, live);
+  const checkpointIDs = new Set(checkpoint.leaves.map((leaf) => leaf.sourceLifecycleId));
+  const unrepresentedHost = live.filter((leaf) => {
+    if (!leaf.lifecycleId && !leaf.restoredFromLeafId) return false;
+    return !checkpointIDs.has(leaf.lifecycleId) && !checkpointIDs.has(leaf.restoredFromLeafId ?? "");
+  }).length;
+  return {
+    hostBrowserLeaves: live.length,
+    checkpointLeaves: checkpoint.leaves.length,
+    matched: plan.equivalent.length,
+    missingInHost: plan.missing.length,
+    divergent: plan.divergent.length,
+    unverified: plan.unverified.length + plan.unidentifiedLiveCount,
+    unrepresentedHost,
+    duplicateSourceCount: plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length,
+    invalidCheckpointCount: plan.invalidCheckpointCount,
   };
 }
