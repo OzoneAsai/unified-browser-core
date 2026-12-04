@@ -2,6 +2,19 @@ import type { BrowserSessionCheckpoint } from "./model";
 import { assessHostBrowserPair, compareHostWorkspaces, projectHostWorkspace } from "./host-layout-projection";
 import { semanticSessionFingerprint } from "../persistence/session-recovery-archive";
 
+/** User startup preferences are stronger than our autonomous recovery. */
+export function resolveStartupContinuityIntent(settings: {
+  startupBehavior: "restore" | "home" | "none";
+  homeStartupMode: "normal" | "focus-or-open" | "home-only";
+}) {
+  return {
+    automaticHostRestore: settings.startupBehavior === "restore"
+      && settings.homeStartupMode === "normal",
+    automaticMissingTabs: settings.startupBehavior === "restore"
+      && settings.homeStartupMode !== "home-only",
+  };
+}
+
 export type AutomaticHostRecoveryDecision =
   | { restore: true; reason: "newer-coherent-snapshot"; missingViews: number }
   | { restore: false; reason:
