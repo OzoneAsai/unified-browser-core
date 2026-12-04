@@ -1,12 +1,13 @@
 import type { BrowserSessionCheckpoint } from "./model";
 import { assessHostBrowserPair, compareHostWorkspaces, projectHostWorkspace } from "./host-layout-projection";
+import { semanticSessionFingerprint } from "../persistence/session-recovery-archive";
 
 export type AutomaticHostRecoveryDecision =
   | { restore: true; reason: "newer-coherent-snapshot"; missingViews: number }
   | { restore: false; reason:
       "host-newer-or-concurrent" | "no-persisted-host-timestamp" |
       "not-a-subset" | "no-confirmed-loss" | "incoherent-snapshot" |
-      "host-changed-since-read" | "popout-host-compatibility" |
+      "host-changed-since-read" | "checkpoint-newer-or-divergent" | "popout-host-compatibility" |
       "stale-snapshot" | "unsupported-startup-mode";
     };
 
@@ -21,6 +22,7 @@ export type AutomaticHostRecoveryDecision =
 export function decideAutomaticHostRecovery(input: {
   candidateLayout: Record<string, unknown>;
   candidateCheckpoint: BrowserSessionCheckpoint;
+  persistedBrowserCheckpoint: BrowserSessionCheckpoint;
   candidateCreatedAt: number;
   diskLayout: Record<string, unknown>;
   diskModifiedAt: number | null;
@@ -29,7 +31,7 @@ export function decideAutomaticHostRecovery(input: {
   startupMode: string;
 }): AutomaticHostRecoveryDecision {
   const {
-    candidateLayout, candidateCheckpoint, candidateCreatedAt,
+    candidateLayout, candidateCheckpoint, persistedBrowserCheckpoint, candidateCreatedAt,
     diskLayout, diskModifiedAt, currentLayout, now, startupMode,
   } = input;
   if (startupMode !== "restore") {
@@ -45,6 +47,12 @@ export function decideAutomaticHostRecovery(input: {
   // A 3-second gap rejects a same-save race and insignificant clock skew.
   if (candidateCreatedAt - diskModifiedAt < 3_000) {
     return { restore: false, reason: "host-newer-or-concurrent" };
+  }
+  // The independently persisted UBC checkpoint might contain navigation or
+  // closures newer than the latest paired layout. Never silently roll it back.
+  if (semanticSessionFingerprint(candidateCheckpoint)
+    !== semanticSessionFingerprint(persistedBrowserCheckpoint)) {
+    return { restore: false, reason: "checkpoint-newer-or-divergent" };
   }
   const candidate = projectHostWorkspace(candidateLayout);
   const actual = projectHostWorkspace(currentLayout);
