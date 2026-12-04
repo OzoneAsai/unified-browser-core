@@ -117,6 +117,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private continuityScheduler?: WorkspaceContinuityScheduler;
   private lastAutomaticWorkspaceKey?: string;
   private automaticGenerationsSincePrune = 0;
+  private automaticArchiveMaintenanceStarted = false;
   private initialHostDiskLayout?: Record<string, unknown>;
   private initialHostDiskModifiedAt?: number;
   private automaticHostRecoveryAttempted = false;
@@ -155,6 +156,13 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private async saveCurrentWorkspaceAutomatically(): Promise<void> {
     if (!this.sessionCheckpointArmed || this.layoutInitializationInProgress
       || !this.app.workspace.layoutReady || this.unloading || this.continuityQuarantined) return;
+    // A new process must also enforce retention even if this session creates
+    // fewer than eight generations. Maintenance cannot block normal saving.
+    if (!this.automaticArchiveMaintenanceStarted) {
+      this.automaticArchiveMaintenanceStarted = true;
+      void this.hostWorkspaceArchive.pruneAutomatic().catch((error) =>
+        console.warn("Unified Browser Core: recovery archive maintenance failed", error));
+    }
     const currentLayout = this.app.workspace.getLayout();
     this.captureSessionCheckpoint();
     const checkpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
