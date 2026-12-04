@@ -624,8 +624,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       this.app.workspace.on("quit", (tasks) => {
         this.prepareForShutdown();
         tasks.addPromise(this.core.flush());
-        this.app.workspace.requestSaveLayout();
-        tasks.addPromise(Promise.resolve(this.app.workspace.requestSaveLayout.run()));
+        // Obsidian owns layout persistence while quitting. Forcing the
+        // debounced host layout writer here can discard pop-out windows.
+        // We already request normal layout saves during active navigation.
         tasks.addPromise(this.managedWebviewBackend.prepareForShutdown());
       }),
     );
