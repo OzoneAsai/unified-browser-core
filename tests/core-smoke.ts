@@ -1534,6 +1534,12 @@ persistenceState.browserTabTree = {
   },
 };
 const lightState = serializeLightweightState(persistenceState, 12345);
+const heavyStateKeys = new Set(["history", "restoreCapsules", "formRecovery"]);
+assert.deepEqual(
+  Object.keys(lightState).filter((key) => !key.startsWith("__")).sort(),
+  Object.keys(persistenceState).filter((key) => !heavyStateKeys.has(key)).sort(),
+  "Every BrowserCoreState domain must be assigned to heavy or lightweight persistence",
+);
 assert.equal(lightState.__hybridRevision, 12345);
 assert.equal(lightState.__hybridHeavyFallback, false);
 assert.deepEqual(lightState.vaultBookmarkMirror, persistenceState.vaultBookmarkMirror);
