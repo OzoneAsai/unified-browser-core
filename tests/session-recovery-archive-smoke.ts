@@ -32,6 +32,12 @@ try {
   assert.equal(first.created, true);
   assert.equal(first.summary.leafCount, 1);
   assert.equal(first.summary.reason, "startup");
+  const loaded = await archive.load(first.summary.id, "startup");
+  assert.equal(loaded?.leaves[0]?.url, "https://private.example/a");
+  assert.equal(await archive.load("../../sensitive-path", "startup"), null,
+    "Archive IDs must not permit path traversal");
+  assert.equal(await archive.load(first.summary.id, "manual"), null,
+    "Archive provenance must be part of the identifier");
 
   // No second generation for a timestamp/title-only change. Checkpoints are
   // immutable copies: modifying caller state cannot affect a previously saved file.
@@ -80,6 +86,8 @@ try {
   await writeFile(originalPath, bytes.subarray(0, bytes.length - 17));
   assert.equal((await archive.list()).length, 2,
     "Truncated generations must never appear as usable recovery candidates");
+  assert.equal(await archive.load(first.summary.id, "startup"), null,
+    "Direct loading must reject a damaged archive, not just the list UI");
   await assert.rejects(archive.archive(checkpoint, "startup"),
     /verification failed/, "Never overwrite a corrupt existing generation");
 
