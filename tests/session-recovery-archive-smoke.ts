@@ -95,6 +95,19 @@ try {
   // this class only creates/read files under its assigned root.
   const diskNames = await readdir(folder);
   assert.ok(diskNames.every((name) => /^checkpoint-(startup|manual)-[a-f0-9]{64}\.json$/.test(name)));
+  // Concurrent attempts must converge on one complete generation.
+  const concurrent: BrowserSessionCheckpoint = {
+    capturedAt: 700,
+    leaves: [{ sourceLifecycleId: "parallel", url: "https://parallel.example",
+      containerId: "default", pinned: false, manualRetention: "default" }],
+  };
+  const attempts = await Promise.allSettled(
+    Array.from({ length: 32 }, () => archive.archive(concurrent, "manual")),
+  );
+  assert.equal(attempts.filter((result) => result.status === "rejected").length, 0,
+    "Concurrent same-generation archives must be idempotent");
+  assert.equal(attempts.filter((result) => result.status === "fulfilled" && result.value.created).length, 1,
+    "Exactly one caller creates the generation");
   console.log("Session recovery archive integrity, deduplication, provenance and corruption tests passed");
 } finally {
   await rm(folder, { force: true, recursive: true });
