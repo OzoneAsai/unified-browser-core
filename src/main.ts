@@ -125,6 +125,10 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private startupHostFileModifiedAt?: number;
   private startupHostAutoReplaySucceeded = false;
   private startupBrowserAutoRestoreAllowed = false;
+  private latestAutomaticStartupSnapshotPromise?: Promise<{
+    id: string; archivedAt: number;
+    layout: Record<string, unknown>; checkpoint: BrowserSessionCheckpoint;
+  } | undefined>;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -995,6 +999,23 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
    * No UI confirmation is needed for this narrow, proof-based case. We never
    * attempt automatic pop-out reconstruction on incompatible host versions.
    */
+  /** One I/O pass per startup, shared by host and browser recovery policy. */
+  private latestAutomaticStartupSnapshot() {
+    if (!this.latestAutomaticStartupSnapshotPromise) {
+      this.latestAutomaticStartupSnapshotPromise = (async () => {
+        const newest = (await this.hostWorkspaceArchive.list())
+          .find((point) => point.reason === "automatic");
+        if (!newest) return undefined;
+        const stored = await this.hostWorkspaceArchive.load(newest.id, "automatic");
+        return stored ? {
+          id: newest.id, archivedAt: newest.archivedAt,
+          layout: stored.layout, checkpoint: stored.checkpoint,
+        } : undefined;
+      })();
+    }
+    return this.latestAutomaticStartupSnapshotPromise;
+  }
+
   private async recoverProvenStaleHostWorkspace(): Promise<void> {
     if (this.automaticHostRecoveryAttempted) return;
     this.automaticHostRecoveryAttempted = true;
@@ -1004,16 +1025,12 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     this.initialHostDiskModifiedAt = undefined;
     if (!diskLayout || diskModifiedAt === undefined || this.unloading) return;
     try {
-      const summaries = (await this.hostWorkspaceArchive.list())
-        .filter((point) => point.reason === "automatic");
-      const newest = summaries[0];
-      if (!newest) return;
-      const saved = await this.hostWorkspaceArchive.load(newest.id, "automatic");
+      const saved = await this.latestAutomaticStartupSnapshot();
       if (!saved) return;
       const outcome = await applyProvenAutomaticHostRecovery({
         candidateLayout: saved.layout,
         candidateCheckpoint: saved.checkpoint,
-        candidateCreatedAt: newest.archivedAt,
+        candidateCreatedAt: saved.archivedAt,
         diskLayout,
         diskModifiedAt,
         now: Date.now(),
@@ -1037,7 +1054,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       if (outcome.status !== "restored") return;
       this.previousSessionCheckpoint = cloneSessionCheckpoint(saved.checkpoint);
       this.core.setSessionCheckpoint(cloneSessionCheckpoint(saved.checkpoint));
-      this.lastAutomaticWorkspaceKey = newest.id;
+      this.lastAutomaticWorkspaceKey = saved.id;
       this.startupHostAutoReplaySucceeded = true;
       void this.app.workspace.requestSaveLayout();
     } catch (error) {
@@ -1057,10 +1074,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
     });
     try {
-      const latest = (await this.hostWorkspaceArchive.list())
-        .find((point) => point.reason === "automatic");
-      if (!latest) return fallback().allowMissingTabRecovery;
-      const saved = await this.hostWorkspaceArchive.load(latest.id, "automatic");
+      const saved = await this.latestAutomaticStartupSnapshot();
       if (!saved) return fallback().allowMissingTabRecovery;
       const pair = assessHostBrowserPair(saved.layout, saved.checkpoint);
       const coherent = !(
@@ -1075,7 +1089,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         hostSavedAt: this.startupHostFileModifiedAt ?? null,
         hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
         mostRecentAutomatic: {
-          archivedAt: latest.archivedAt,
+          archivedAt: saved.archivedAt,
           checkpoint: saved.checkpoint,
           coherent,
         },
