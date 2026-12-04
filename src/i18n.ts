@@ -60,6 +60,8 @@ const ja: Record<string, string> = {
   "Search files in your vault": "Vault内のファイルを検索",
   "Search the web or enter an address": "ウェブを検索、またはアドレスを入力",
   "Never show again": "今後表示しない",
+  "Inspect Obsidian workspace continuity": "Obsidianの作業環境の配置を点検",
+  "Workspace: {all} views, {browser} browser tabs, {floating} floating views, {windows} pop-out containers.": "作業環境：合計{all}ビュー、ブラウザ{browser}件、別ウィンドウ内{floating}件、別ウィンドウ構造{windows}件",
   "Inspect browser session recovery": "ブラウザセッションの復元状況を確認",
   "Browser session: {matched} matched, {missing} missing, {conflicting} conflicting, {unverified} unverified, {duplicates} duplicates.": "ブラウザセッション：一致{matched}件、欠落{missing}件、不一致{conflicting}件、未確定{unverified}件、重複{duplicates}件",
   "Save a browser session recovery point": "ブラウザセッションの復元ポイントを保存",
