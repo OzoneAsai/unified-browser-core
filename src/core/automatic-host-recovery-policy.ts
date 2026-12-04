@@ -62,7 +62,7 @@ export function decideAutomaticHostRecovery(input: {
   }
   const diskVsLive = compareHostWorkspaces(disk, actual);
   if (diskVsLive.missingLeaves || diskVsLive.newLeaves || diskVsLive.movedLeaves
-    || diskVsLive.changedBrowserLeaves || diskVsLive.ambiguousIdentities
+    || diskVsLive.changedBrowserLeaves || diskVsLive.changedForeignLeaves || diskVsLive.ambiguousIdentities
     || diskVsLive.activePositionChanged || diskVsLive.windowContainerCountChanged) {
     return { restore: false, reason: "host-changed-since-read" };
   }
