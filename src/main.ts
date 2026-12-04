@@ -50,7 +50,7 @@ import type {
 } from "./core/model";
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
-import { projectHostWorkspace, compareHostWorkspaces } from "./core/host-layout-projection";
+import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
@@ -180,15 +180,19 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       name: t("Inspect Obsidian workspace continuity"),
       callback: () => {
         if (!this.app.workspace.layoutReady) return;
-        const projected = projectHostWorkspace(this.app.workspace.getLayout());
+        const layout = this.app.workspace.getLayout();
+        const projected = projectHostWorkspace(layout);
+        const pair = assessHostBrowserPair(layout, this.core.state.sessionCheckpoint);
         new Notice(t(
-          "Workspace: {all} views, {browser} browser tabs, {floating} floating views, {windows} pop-out containers.",
+          "Workspace: {all} views, {browser} browser tabs, {floating} floating views, {windows} pop-out containers. UBC checkpoint: {matched} matched, {missing} missing, {divergent} divergent, {unknown} unverified.",
           {
             all: projected.leafCount, browser: projected.browserLeafCount,
             floating: projected.floatingLeafCount,
             windows: projected.windowContainerCount,
+            matched: pair.matched, missing: pair.missingInHost,
+            divergent: pair.divergent, unknown: pair.unverified + pair.unrepresentedHost,
           },
-        ), 10000);
+        ), 12000);
       },
     });
     this.addCommand({
