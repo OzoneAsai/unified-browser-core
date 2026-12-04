@@ -57,6 +57,13 @@ function compare(change: (value: Record<string, any>) => void) {
 }
 assert.equal(compare(() => {}).structureChanged, false);
 assert.equal(compare((l) => {
+  l.left.children[0].children[0].state.state = {
+    sortOrder: "byScore",
+    query: "engineering",
+  };
+}).structureChanged, false,
+  "Reordering JSON object keys must not create a false workspace change");
+assert.equal(compare((l) => {
   l.main.children[0].children[0].state.title = "A completely different title";
 }).structureChanged, false, "Volatile titles are not a workspace change");
 const movedWindow = compare((l) => { l.floating[0].x = -2200; });
