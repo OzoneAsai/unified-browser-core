@@ -72,6 +72,20 @@ try {
     external: ["obsidian"],
   });
   await import(pathToFileURL(outfile).href);
+  const recoveryArchiveBundle = join(dir, "session-recovery-archive.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/session-recovery-archive-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: recoveryArchiveBundle,
+  });
+  await import(pathToFileURL(recoveryArchiveBundle).href);
+  const recoveryActionsBundle = join(dir, "session-recovery-actions.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/session-recovery-actions-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: recoveryActionsBundle,
+  });
+  await import(pathToFileURL(recoveryActionsBundle).href);
   const pickerOutfile = join(dir, "folder-picker.mjs");
   await esbuild.build({
     entryPoints: ["tests/bookmark-folder-picker.ts"], bundle: true, platform: "node", format: "esm", target: "node22", outfile: pickerOutfile,
