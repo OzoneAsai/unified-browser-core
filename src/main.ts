@@ -1630,6 +1630,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         url: saved.url,
         containerId: saved.containerId,
         restoredFromLeafId: saved.sourceLifecycleId,
+        // Background startup repair must not steal the user's active tab.
+        reveal: notify,
         state: {
           title: saved.title,
           faviconDataUrl: saved.faviconDataUrl,
