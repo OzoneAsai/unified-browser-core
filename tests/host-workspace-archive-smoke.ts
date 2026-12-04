@@ -109,7 +109,30 @@ try {
     }
   }
   assert.ok((await store.list()).length > 4);
-  console.log("Paired host workspace archive, immutable popouts, 32-way concurrency and seeded tests passed");
+
+  // Sustained use creates many automatically captured layouts. Keep bounded
+  // generations, never pruning startup/manual recovery points.
+  const oldProtected = (await store.list())
+    .filter((item) => item.reason !== "automatic")
+    .map((item) => item.id).sort();
+  const liveAutos = 92;
+  for (let i = 0; i < liveAutos; i++) {
+    const changing = clone(originalLayout);
+    changing.right.width = 1000 + i;
+    const result = await store.archive(changing, originalCheckpoint, "automatic");
+    assert.equal(result.created, true);
+  }
+  const removed = await store.pruneAutomatic(12);
+  assert.ok(removed >= 80, "Automatic generations must obey the retention cap");
+  const remaining = await store.list();
+  assert.ok(remaining.filter((item) => item.reason === "automatic").length <= 12);
+  assert.deepEqual(remaining.filter((item) => item.reason !== "automatic")
+    .map((item) => item.id).sort(), oldProtected,
+    "Never remove manual or startup generations through auto-retention");
+  assert.ok(remaining.every((item) => item.status === "unreviewed"),
+    "Automatic retention must not invent user approval");
+
+  console.log("Paired host workspace archive, immutable popouts, 32-way concurrency, bounded autosaves and seeded tests passed");
 } finally {
   await rm(folder, { recursive: true, force: true });
 }
