@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { decideAutomaticHostRecovery } from "../src/core/automatic-host-recovery-policy";
+import { decideAutomaticHostRecovery, resolveStartupContinuityIntent } from "../src/core/automatic-host-recovery-policy";
 
 const now = 1_000_000_000_000;
 const leaf = (id: string, url: string) => ({
@@ -56,6 +56,18 @@ function decision(options: {
 assert.deepEqual(decision(), {
   restore: true, reason: "newer-coherent-snapshot", missingViews: 1,
 });
+assert.deepEqual(resolveStartupContinuityIntent({
+  startupBehavior: "restore", homeStartupMode: "normal",
+}), { automaticHostRestore: true, automaticMissingTabs: true });
+assert.deepEqual(resolveStartupContinuityIntent({
+  startupBehavior: "restore", homeStartupMode: "focus-or-open",
+}), { automaticHostRestore: false, automaticMissingTabs: true });
+assert.deepEqual(resolveStartupContinuityIntent({
+  startupBehavior: "restore", homeStartupMode: "home-only",
+}), { automaticHostRestore: false, automaticMissingTabs: false });
+assert.deepEqual(resolveStartupContinuityIntent({
+  startupBehavior: "home", homeStartupMode: "normal",
+}), { automaticHostRestore: false, automaticMissingTabs: false });
 assert.equal(decision({ hostModified: now - 1_000 }).restore, false,
   "A newer host layout may contain intentional user tab closures");
 assert.equal(decision({ hostModified: null }).restore, false);
