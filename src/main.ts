@@ -1192,11 +1192,11 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       window.clearTimeout(this.sessionCheckpointTimer);
       this.sessionCheckpointTimer = undefined;
     }
-    // A user can intentionally close every browser tab. Preserve the
-    // resulting empty checkpoint once initial workspace hydration is complete.
-    if (this.sessionCheckpointArmed && !this.layoutInitializationInProgress) {
-      this.captureSessionCheckpoint();
-    }
+    // Do not re-observe the host layout during shutdown. Obsidian may already
+    // have detached pop-out windows or deferred leaves, which would turn a
+    // complete working session into an apparently empty checkpoint.
+    // Continuous event-driven snapshots are the durable source of truth;
+    // the quit handler only flushes state captured while the app was active.
   }
 
   async replaceMostRecentEmptyLeafWithHome(): Promise<boolean> {
