@@ -50,8 +50,15 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Canonicalize object keys, not array order, before hashing host/plugin state. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+}
+
 function sha(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value) ?? "null", "utf8").digest("hex");
+  return createHash("sha256").update(JSON.stringify(canonical(value)) ?? "null", "utf8").digest("hex");
 }
 
 function viewData(node: JsonRecord): { viewType: string; state: JsonRecord } {
