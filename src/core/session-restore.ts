@@ -35,6 +35,8 @@ export interface SessionReconciliationPlan {
   duplicateCheckpointSourceIds: string[];
   /** Entries without source identity or a usable URL are not auto-restored. */
   invalidCheckpointCount: number;
+  /** Unidentified deferred leaves prevent confidently reopening unmatched sources. */
+  unidentifiedLiveCount: number;
 }
 
 export function cloneSessionCheckpoint(checkpoint: BrowserSessionCheckpoint): BrowserSessionCheckpoint {
@@ -92,11 +94,13 @@ export function planSessionReconciliation(
   live: LiveSessionRepresentation[],
 ): SessionReconciliationPlan {
   const bySource = new Map<string, LiveSessionRepresentation[]>();
+  let unidentifiedLiveCount = 0;
   for (const representation of live) {
     const sources = new Set(
       [representation.lifecycleId, representation.restoredFromLeafId]
         .filter((id): id is string => typeof id === "string" && id.length > 0),
     );
+    if (!sources.size) unidentifiedLiveCount++;
     for (const source of sources) {
       const instances = bySource.get(source) ?? [];
       instances.push(representation);
@@ -112,6 +116,7 @@ export function planSessionReconciliation(
     duplicateLiveSourceIds: [],
     duplicateCheckpointSourceIds: [],
     invalidCheckpointCount: 0,
+    unidentifiedLiveCount,
   };
   const seen = new Set<string>();
   for (const leaf of checkpoint.leaves) {
@@ -128,7 +133,8 @@ export function planSessionReconciliation(
 
     const instances = bySource.get(id) ?? [];
     if (!instances.length) {
-      result.missing.push(leaf);
+      if (unidentifiedLiveCount > 0) result.unverified.push(id);
+      else result.missing.push(leaf);
       continue;
     }
     if (instances.length !== 1) {
