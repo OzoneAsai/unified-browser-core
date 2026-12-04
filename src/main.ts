@@ -52,6 +52,7 @@ import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/sessio
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { WorkspaceContinuityScheduler } from "./core/workspace-continuity-scheduler";
 import { applyProvenAutomaticHostRecovery } from "./core/automatic-host-recovery-action";
+import { resolveStartupContinuityIntent } from "./core/automatic-host-recovery-policy";
 import { decideStartupBrowserRecovery } from "./core/startup-browser-recovery-policy";
 import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
@@ -1024,6 +1025,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     this.initialHostDiskLayout = undefined;
     this.initialHostDiskModifiedAt = undefined;
     if (!diskLayout || diskModifiedAt === undefined || this.unloading) return;
+    if (!resolveStartupContinuityIntent(this.core.settings()).automaticHostRestore) return;
     try {
       const saved = await this.latestAutomaticStartupSnapshot();
       if (!saved) return;
@@ -1035,7 +1037,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         diskLayout,
         diskModifiedAt,
         now: Date.now(),
-        startupMode: this.core.settings().startupBehavior,
+        startupMode: "restore",
         readCurrentLayout: () => this.app.workspace.getLayout(),
         archiveCurrentLayout: async (current) => {
           await this.hostWorkspaceArchive.archive(current,
@@ -1068,8 +1070,10 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
    * that a user deliberately closed in a newer host workspace.
    */
   private async decideAutomaticBrowserStartupRestore(): Promise<boolean> {
+    const mode = resolveStartupContinuityIntent(this.core.settings()).automaticMissingTabs
+      ? "restore" : "home";
     const fallback = () => decideStartupBrowserRecovery({
-      startupMode: this.core.settings().startupBehavior,
+      startupMode: mode,
       checkpoint: this.previousSessionCheckpoint,
       hostSavedAt: this.startupHostFileModifiedAt ?? null,
       hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
@@ -1085,7 +1089,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         pair.hostBrowserLeaves !== pair.checkpointLeaves
       );
       return decideStartupBrowserRecovery({
-        startupMode: this.core.settings().startupBehavior,
+        startupMode: mode,
         checkpoint: this.previousSessionCheckpoint,
         hostSavedAt: this.startupHostFileModifiedAt ?? null,
         hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
