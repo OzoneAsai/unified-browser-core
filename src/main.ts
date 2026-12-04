@@ -50,6 +50,8 @@ import type {
 } from "./core/model";
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
+import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
+import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
 import { BROWSER_VIEW_TYPE, BrowserView } from "./ui/browser-view";
@@ -63,6 +65,8 @@ import type { WebviewElement } from "./ui/webview-types";
 import { PasswordVault } from "./passwords/vault";
 import { FileSystemAdapter } from "obsidian";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { resolveElectronRemote } from "./adapters/electron-compat";
 
@@ -104,6 +108,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private surfingMigrationRunning = false;
   private previousSessionCheckpoint: BrowserSessionCheckpoint = { capturedAt: 0, leaves: [] };
   private sessionRecoveryArchive!: SessionRecoveryArchive;
+  private hostWorkspaceArchive!: HostWorkspaceArchive;
   private manualRecoveryInProgress = false;
 
   getPublicApi(): BrowserPublicApi {
@@ -150,6 +155,15 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     this.sessionRecoveryArchive = new SessionRecoveryArchive(join(
       adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "recovery-checkpoints",
     ));
+    // Prefer Electron's machine-local userData to avoid automatically syncing
+    // private host workspace snapshots with a Vault's .obsidian folder.
+    // Keep separate namespaces for independent Vaults on the same computer.
+    const userDataDirectory = resolveElectronRemote()?.app?.getPath?.("userData")
+      ?? join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+    const vaultKey = createHash("sha256").update(adapter.getBasePath(), "utf8").digest("hex").slice(0, 24);
+    this.hostWorkspaceArchive = new HostWorkspaceArchive(
+      join(userDataDirectory, "ubc-host-workspace-recovery", vaultKey),
+    );
     this.passwords = new PasswordVault(join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "password-vault.json"));
     await this.passwords.load();
     this.register(() => this.passwords.dispose());
@@ -161,6 +175,84 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     }
     this.addCommand({ id: "open-passwords", name: t("Open password vault"), callback: () => this.openBrowser({ url: "browser://passwords" }) });
     this.addCommand({ id: "lock-passwords", name: t("Lock password vault"), callback: () => this.passwords.lock() });
+    this.addCommand({
+      id: "inspect-workspace-continuity",
+      name: t("Inspect Obsidian workspace continuity"),
+      callback: () => {
+        if (!this.app.workspace.layoutReady) return;
+        const layout = this.app.workspace.getLayout();
+        const projected = projectHostWorkspace(layout);
+        const pair = assessHostBrowserPair(layout, this.core.state.sessionCheckpoint);
+        new Notice(t(
+          "Workspace: {all} views, {browser} browser tabs, {floating} floating views, {windows} pop-out containers. UBC checkpoint: {matched} matched, {missing} missing, {divergent} divergent, {unknown} unverified.",
+          {
+            all: projected.leafCount, browser: projected.browserLeafCount,
+            floating: projected.floatingLeafCount,
+            windows: projected.windowContainerCount,
+            matched: pair.matched, missing: pair.missingInHost,
+            divergent: pair.divergent, unknown: pair.unverified + pair.unrepresentedHost,
+          },
+        ), 12000);
+      },
+    });
+    this.addCommand({
+      id: "save-full-workspace-recovery-point",
+      name: t("Save complete Obsidian workspace recovery point"),
+      callback: async () => {
+        if (!this.app.workspace.layoutReady) return;
+        try {
+          this.captureSessionCheckpoint();
+          await this.core.flush();
+          const result = await this.hostWorkspaceArchive.archive(
+            this.app.workspace.getLayout(), this.core.state.sessionCheckpoint, "manual",
+          );
+          new Notice(result.created
+            ? t("Workspace recovery point preserved for later inspection.")
+            : t("An equivalent workspace recovery point is already preserved."));
+        } catch (error) {
+          console.warn("Unified Browser Core: workspace snapshot failed", error);
+          new Notice(t("Could not preserve this workspace layout."));
+        }
+      },
+    });
+    this.addCommand({
+      id: "compare-full-workspace-recovery-points",
+      name: t("Compare current workspace with a saved layout"),
+      callback: async () => {
+        if (!this.app.workspace.layoutReady) return;
+        try {
+          const points = await this.hostWorkspaceArchive.list();
+          if (!points.length) {
+            new Notice(t("No previous workspace layouts were found."));
+            return;
+          }
+          const chosen = await chooseSessionRecoveryPoint(this.app, points);
+          if (!chosen) return;
+          const saved = await this.hostWorkspaceArchive.load(chosen.id, chosen.reason);
+          if (!saved) {
+            new Notice(t("The selected workspace layout is damaged."));
+            return;
+          }
+          const previous = projectHostWorkspace(saved.layout);
+          const current = projectHostWorkspace(this.app.workspace.getLayout());
+          const difference = compareHostWorkspaces(previous, current);
+          new Notice(t(
+            "Saved layout: {missing} missing, {new} added, {moved} moved, {changed} changed views; {ambiguous} ambiguous matches.",
+            {
+              missing: difference.missingLeaves, new: difference.newLeaves,
+              moved: difference.movedLeaves,
+              changed: difference.changedBrowserLeaves + difference.changedForeignLeaves,
+              ambiguous: difference.ambiguousIdentities,
+            },
+          ), 12000);
+          // No call to changeLayout(), setViewState() or other mutations:
+          // host geometry, foreign views and pop-outs remain host-owned.
+        } catch (error) {
+          console.warn("Unified Browser Core: layout comparison failed", error);
+          new Notice(t("Saved workspace layouts could not be inspected."));
+        }
+      },
+    });
     this.addCommand({
       id: "inspect-session-recovery",
       name: t("Inspect browser session recovery"),
@@ -337,6 +429,19 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       console.warn("Unified Browser Core: Vault bookmark sync initialization failed", error));
     if ((raw?.version ?? 0) !== state.version) this.core.scheduleSave();
     this.previousSessionCheckpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
+    // Save the host's *previous disk layout* before initializeLayout() can
+    // reconcile/open leaves or request a new host layout save. Capture is
+    // intentionally not a claim that the two saved domains agreed.
+    try {
+      const workspacePath = join(adapter.getBasePath(), this.app.vault.configDir, "workspace.json");
+      const fileInfo = await stat(workspacePath);
+      if (fileInfo.size > 0 && fileInfo.size <= 32 * 1024 * 1024) {
+        const diskLayout = JSON.parse(await readFile(workspacePath, "utf8")) as Record<string, unknown>;
+        await this.hostWorkspaceArchive.archive(diskLayout, this.previousSessionCheckpoint, "startup");
+      }
+    } catch (error) {
+      console.warn("Unified Browser Core: could not archive pre-startup host layout", error);
+    }
     // Keep the previously persisted checkpoint independently before any
     // startup reconciliation can replace the single live checkpoint.
     if (this.previousSessionCheckpoint.leaves.length) {
