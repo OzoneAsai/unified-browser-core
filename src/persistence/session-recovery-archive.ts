@@ -120,6 +120,13 @@ export class SessionRecoveryArchive {
     return { summary: this.summary(verified), created: verified.archivedAt === entry.archivedAt };
   }
 
+  /** Full checkpoint data is returned only on explicit, validated selection. */
+  async load(id: string, reason: ArchiveReason): Promise<BrowserSessionCheckpoint | null> {
+    if (!/^[a-f0-9]{64}$/.test(id)) return null;
+    const record = await this.read(`checkpoint-${reason}-${id}.json`);
+    return record ? cloneSessionCheckpoint(record.checkpoint) : null;
+  }
+
   async list(): Promise<SessionArchiveSummary[]> {
     let filenames: string[];
     try {
