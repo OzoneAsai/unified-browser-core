@@ -1625,8 +1625,13 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       if (notify) new Notice(t("The previous browser session is already restored."));
       return;
     }
-    for (const saved of leavesToRestore) {
-      const leaf = await this.openBrowser({
+    // Even a non-revealed new tab can become active in certain host versions.
+    // Keep the previous active leaf as the visible workspace when restoring
+    // silently in the background.
+    const activeBefore = notify ? null : this.app.workspace.activeLeaf;
+    try {
+      for (const saved of leavesToRestore) {
+        const leaf = await this.openBrowser({
         url: saved.url,
         containerId: saved.containerId,
         restoredFromLeafId: saved.sourceLifecycleId,
@@ -1644,7 +1649,13 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
           transientIndex: saved.transientIndex,
         },
       });
-      leaf.setPinned(saved.pinned);
+        leaf.setPinned(saved.pinned);
+      }
+    } finally {
+      if (!notify && activeBefore && this.app.workspace.activeLeaf !== activeBefore
+        && this.app.workspace.getLeafById(activeBefore.id) === activeBefore) {
+        this.app.workspace.setActiveLeaf(activeBefore, { focus: false });
+      }
     }
     if (notify) new Notice(t("Restored {v0} browser tab(s).", { v0: leavesToRestore.length }));
   }
