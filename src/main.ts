@@ -51,7 +51,7 @@ import type {
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { WorkspaceContinuityScheduler } from "./core/workspace-continuity-scheduler";
-import { decideAutomaticHostRecovery } from "./core/automatic-host-recovery-policy";
+import { applyProvenAutomaticHostRecovery } from "./core/automatic-host-recovery-action";
 import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
@@ -119,6 +119,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private initialHostDiskLayout?: Record<string, unknown>;
   private initialHostDiskModifiedAt?: number;
   private automaticHostRecoveryAttempted = false;
+  private continuityQuarantined = false;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -149,7 +150,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
    */
   private async saveCurrentWorkspaceAutomatically(): Promise<void> {
     if (!this.sessionCheckpointArmed || this.layoutInitializationInProgress
-      || !this.app.workspace.layoutReady || this.unloading) return;
+      || !this.app.workspace.layoutReady || this.unloading || this.continuityQuarantined) return;
     const currentLayout = this.app.workspace.getLayout();
     this.captureSessionCheckpoint();
     const checkpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
@@ -989,50 +990,34 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       if (!newest) return;
       const saved = await this.hostWorkspaceArchive.load(newest.id, "automatic");
       if (!saved) return;
-      const before = this.app.workspace.getLayout();
-      const decision = decideAutomaticHostRecovery({
+      const outcome = await applyProvenAutomaticHostRecovery({
         candidateLayout: saved.layout,
         candidateCheckpoint: saved.checkpoint,
         candidateCreatedAt: newest.archivedAt,
         diskLayout,
         diskModifiedAt,
-        currentLayout: before,
         now: Date.now(),
         startupMode: this.core.settings().startupBehavior,
+        readCurrentLayout: () => this.app.workspace.getLayout(),
+        archiveCurrentLayout: async (current) => {
+          await this.hostWorkspaceArchive.archive(current,
+            this.core.state.sessionCheckpoint, "startup");
+        },
+        applyLayout: async (layout) => this.app.workspace.changeLayout(layout),
+        shouldStop: () => this.unloading,
       });
-      if (!decision.restore || this.unloading) return;
-
-      // Preserve the currently loaded host layout before any attempt to
-      // replace it. An archive write failure must block automatic repair.
-      await this.hostWorkspaceArchive.archive(before,
-        this.core.state.sessionCheckpoint, "startup");
-      // Check again: another plugin may have mutated the workspace while
-      // the independent safety snapshot was being committed.
-      const latest = this.app.workspace.getLayout();
-      const changed = compareHostWorkspaces(
-        projectHostWorkspace(before), projectHostWorkspace(latest));
-      if (changed.structureChanged || this.unloading) return;
-
-      try {
-        await this.app.workspace.changeLayout(saved.layout);
-      } catch (error) {
-        console.warn("Unified Browser Core: automatic layout replay failed", error);
-      }
-      const actual = projectHostWorkspace(this.app.workspace.getLayout());
-      const expected = projectHostWorkspace(saved.layout);
-      if (actual.structureHash !== expected.structureHash) {
-        // A partial replay must not replace an otherwise usable workspace.
-        try {
-          await this.app.workspace.changeLayout(before);
-        } catch (error) {
-          console.warn("Unified Browser Core: automatic layout rollback failed", error);
-        }
+      if (outcome.status === "rollback-failed") {
+        // Do not compound an uncertain partial layout with a new snapshot or
+        // automatic missing-tab restoration. Earlier generations stay intact.
+        this.continuityQuarantined = true;
+        console.warn("Unified Browser Core: automatic workspace rollback unverified",
+          outcome.reason);
         return;
       }
+      if (outcome.status !== "restored") return;
       this.previousSessionCheckpoint = cloneSessionCheckpoint(saved.checkpoint);
       this.core.setSessionCheckpoint(cloneSessionCheckpoint(saved.checkpoint));
       this.lastAutomaticWorkspaceKey = newest.id;
-      // Obsidian owns normal save scheduling; never run its quit-time writer.
       void this.app.workspace.requestSaveLayout();
     } catch (error) {
       console.warn("Unified Browser Core: automatic continuity assessment failed", error);
@@ -1046,6 +1031,12 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       // Only at the initial layout-ready boundary, before this plugin starts
       // reopening tabs or considering the newly loaded host state authoritative.
       await this.recoverProvenStaleHostWorkspace();
+      if (this.continuityQuarantined) {
+        // Leave the host in its current state instead of layering new tabs
+        // over an unverified rollback. Recovery archives remain available.
+        this.sessionCheckpointArmed = true;
+        return;
+      }
       const typedBrowserLeaves = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE);
       const usableBrowserLeaves = typedBrowserLeaves.filter((leaf) => leaf.view instanceof BrowserView);
 
