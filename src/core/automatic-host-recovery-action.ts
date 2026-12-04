@@ -11,6 +11,7 @@ export type AutomaticHostRecoveryOutcome =
 export interface AutomaticHostRecoveryAction {
   candidateLayout: Record<string, unknown>;
   candidateCheckpoint: BrowserSessionCheckpoint;
+  persistedBrowserCheckpoint: BrowserSessionCheckpoint;
   candidateCreatedAt: number;
   diskLayout: Record<string, unknown>;
   diskModifiedAt: number | null;
@@ -37,6 +38,7 @@ export async function applyProvenAutomaticHostRecovery(
   const decision: AutomaticHostRecoveryDecision = decideAutomaticHostRecovery({
     candidateLayout: input.candidateLayout,
     candidateCheckpoint: input.candidateCheckpoint,
+    persistedBrowserCheckpoint: input.persistedBrowserCheckpoint,
     candidateCreatedAt: input.candidateCreatedAt,
     diskLayout: input.diskLayout,
     diskModifiedAt: input.diskModifiedAt,
