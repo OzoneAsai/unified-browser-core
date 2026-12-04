@@ -43,6 +43,7 @@ function scenario(options: {
   let applications = 0;
   const run = () => applyProvenAutomaticHostRecovery({
     candidateLayout: clone(full), candidateCheckpoint: checkpoint,
+    persistedBrowserCheckpoint: checkpoint,
     candidateCreatedAt: now - 4_000,
     diskLayout: clone(older),
     diskModifiedAt: options.hostSavedAt ?? now - 12_000,
