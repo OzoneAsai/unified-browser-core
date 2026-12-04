@@ -52,6 +52,7 @@ import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/sessio
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { WorkspaceContinuityScheduler } from "./core/workspace-continuity-scheduler";
 import { applyProvenAutomaticHostRecovery } from "./core/automatic-host-recovery-action";
+import { decideStartupBrowserRecovery } from "./core/startup-browser-recovery-policy";
 import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
@@ -120,6 +121,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private initialHostDiskModifiedAt?: number;
   private automaticHostRecoveryAttempted = false;
   private continuityQuarantined = false;
+  private startupHostFileModifiedAt?: number;
+  private startupHostAutoReplaySucceeded = false;
+  private startupBrowserAutoRestoreAllowed = false;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -510,6 +514,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         const diskLayout = JSON.parse(await readFile(workspacePath, "utf8")) as Record<string, unknown>;
         this.initialHostDiskLayout = diskLayout;
         this.initialHostDiskModifiedAt = fileInfo.mtimeMs;
+        this.startupHostFileModifiedAt = fileInfo.mtimeMs;
         await this.hostWorkspaceArchive.archive(diskLayout, this.previousSessionCheckpoint, "startup");
       }
     } catch (error) {
@@ -1025,9 +1030,51 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       this.previousSessionCheckpoint = cloneSessionCheckpoint(saved.checkpoint);
       this.core.setSessionCheckpoint(cloneSessionCheckpoint(saved.checkpoint));
       this.lastAutomaticWorkspaceKey = newest.id;
+      this.startupHostAutoReplaySucceeded = true;
       void this.app.workspace.requestSaveLayout();
     } catch (error) {
       console.warn("Unified Browser Core: automatic continuity assessment failed", error);
+    }
+  }
+
+  /**
+   * Reconcile two independently saved timelines without resurrecting tabs
+   * that a user deliberately closed in a newer host workspace.
+   */
+  private async decideAutomaticBrowserStartupRestore(): Promise<boolean> {
+    const fallback = () => decideStartupBrowserRecovery({
+      startupMode: this.core.settings().startupBehavior,
+      checkpoint: this.previousSessionCheckpoint,
+      hostSavedAt: this.startupHostFileModifiedAt ?? null,
+      hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
+    });
+    try {
+      const latest = (await this.hostWorkspaceArchive.list())
+        .find((point) => point.reason === "automatic");
+      if (!latest) return fallback().allowMissingTabRecovery;
+      const saved = await this.hostWorkspaceArchive.load(latest.id, "automatic");
+      if (!saved) return fallback().allowMissingTabRecovery;
+      const pair = assessHostBrowserPair(saved.layout, saved.checkpoint);
+      const coherent = !(
+        pair.missingInHost || pair.divergent || pair.unverified ||
+        pair.unrepresentedHost || pair.duplicateSourceCount ||
+        pair.invalidCheckpointCount ||
+        pair.hostBrowserLeaves !== pair.checkpointLeaves
+      );
+      return decideStartupBrowserRecovery({
+        startupMode: this.core.settings().startupBehavior,
+        checkpoint: this.previousSessionCheckpoint,
+        hostSavedAt: this.startupHostFileModifiedAt ?? null,
+        hostLayoutAlreadyReplayed: this.startupHostAutoReplaySucceeded,
+        mostRecentAutomatic: {
+          archivedAt: latest.archivedAt,
+          checkpoint: saved.checkpoint,
+          coherent,
+        },
+      }).allowMissingTabRecovery;
+    } catch (error) {
+      console.warn("Unified Browser Core: browser startup ordering check failed", error);
+      return fallback().allowMissingTabRecovery;
     }
   }
 
@@ -1044,6 +1091,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         this.sessionCheckpointArmed = true;
         return;
       }
+      this.startupBrowserAutoRestoreAllowed = await this.decideAutomaticBrowserStartupRestore();
       const typedBrowserLeaves = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE);
       const usableBrowserLeaves = typedBrowserLeaves.filter((leaf) => leaf.view instanceof BrowserView);
 
@@ -1056,7 +1104,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       // Obsidian may restore only some tabs from workspace.json. Restore the
       // missing checkpoint leaves even when one UBC view already exists.
       // pendingSessionLeaves prevents duplicating those already represented.
-      if (startup === "restore" && this.previousSessionCheckpoint.leaves.length > 0) {
+      if (startup === "restore" && this.previousSessionCheckpoint.leaves.length > 0
+        && this.startupBrowserAutoRestoreAllowed) {
         await this.restorePreviousSession(false);
       } else if (usableBrowserLeaves.length === 0 && startup === "home") {
         await this.openBrowser({ url: "browser://home" });
@@ -1079,7 +1128,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       this.captureSessionCheckpoint();
       this.continuityScheduler?.start();
       void this.app.workspace.requestSaveLayout();
-      if (startup === "restore" && this.previousSessionCheckpoint.leaves.length > 0) {
+      if (startup === "restore" && this.previousSessionCheckpoint.leaves.length > 0
+        && this.startupBrowserAutoRestoreAllowed) {
         // The host can still settle deferred workspace leaves after the first
         // layout-ready callback. Reconcile once more with the immutable startup
         // snapshot, preserving the identity of previously restored tabs.
