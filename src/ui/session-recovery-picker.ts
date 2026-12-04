@@ -35,7 +35,7 @@ class SessionRecoveryPointPicker extends FuzzySuggestModal<SessionArchiveSummary
   }
 
   getItemText(point: SessionArchiveSummary): string {
-    const source = point.reason === "manual" ? t("Manual") : t("Startup");
+    const source = point.reason === "manual" ? t("Manually saved") : t("Startup");
     return `${new Date(point.archivedAt).toLocaleString()} · ${t("{count} tabs", { count: point.leafCount })} · ${source}`;
   }
 
