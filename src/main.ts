@@ -49,6 +49,7 @@ import type {
   PermissionDecision,
 } from "./core/model";
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
+import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
 import { BROWSER_VIEW_TYPE, BrowserView } from "./ui/browser-view";
@@ -233,21 +234,14 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
             t("{count} missing browser tab(s) can be reopened. Existing tabs will not be replaced. Original window positions may not be restored.", { count: plan.missing.length }),
             t("Open missing tabs"));
           if (!confirmed || this.unloading) return;
-          // The user can open or close tabs while the picker/confirmation is open.
-          // Re-evaluate immediately before mutation to prevent duplicate recovery.
-          plan = this.currentSessionReconciliationPlan(checkpoint);
-          if (!plan.missing.length) {
-            new Notice(t("These browser tabs are already open."));
-            return;
-          }
-          // Independently preserve the current session before opening anything.
-          // If this fails, do not modify the current workspace.
-          await this.sessionRecoveryArchive.archive(this.core.state.sessionCheckpoint, "manual");
-          let restored = 0;
-          let failed = 0;
-          for (const saved of plan.missing) {
-            if (this.unloading) break;
-            try {
+          const result = await recoverMissingSessionTabs({
+            checkpoint,
+            observe: () => this.liveSessionRepresentations(),
+            backup: async () => {
+              // Current work is durably preserved before the first new tab.
+              await this.sessionRecoveryArchive.archive(this.core.state.sessionCheckpoint, "manual");
+            },
+            open: async (saved) => {
               const leaf = await this.openBrowser({
                 url: saved.url, containerId: saved.containerId,
                 restoredFromLeafId: saved.sourceLifecycleId, reveal: false,
@@ -261,19 +255,20 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
                 },
               });
               leaf.setPinned(saved.pinned);
-              restored++;
-            } catch {
-              failed++;
-              console.warn("Unified Browser Core: a saved browser tab could not be reopened");
-            }
-          }
-          if (!this.unloading) {
+            },
+            shouldStop: () => this.unloading,
+          });
+          if (!this.unloading && (result.restored || result.failed)) {
             this.captureSessionCheckpoint();
             this.app.workspace.requestSaveLayout();
             await this.core.flush();
           }
+          if (result.failed) {
+            console.warn("Unified Browser Core: some saved browser tabs could not be reopened",
+              result.failed);
+          }
           new Notice(t("Recovered {restored} browser tab(s); {failed} could not be opened.", {
-            restored, failed,
+            restored: result.restored, failed: result.failed,
           }));
         } catch (error) {
           console.warn("Unified Browser Core: browser session recovery failed", error);
@@ -1316,8 +1311,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     await this.core.flush();
   }
 
-  private currentSessionReconciliationPlan(checkpoint = this.previousSessionCheckpoint) {
-    const liveRepresentations = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).map((leaf) => {
+  private liveSessionRepresentations() {
+    return this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).map((leaf) => {
       // A deferred view has not constructed a BrowserView: ask Obsidian for its saved state.
       const state = (leaf.view instanceof BrowserView
         ? leaf.view.getState()
@@ -1328,7 +1323,10 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
         state,
       };
     });
-    return planSessionReconciliation(checkpoint, liveRepresentations);
+  }
+
+  private currentSessionReconciliationPlan(checkpoint = this.previousSessionCheckpoint) {
+    return planSessionReconciliation(checkpoint, this.liveSessionRepresentations());
   }
 
   private pendingPreviousSessionLeaves() {
