@@ -51,6 +51,7 @@ import type {
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { WorkspaceContinuityScheduler } from "./core/workspace-continuity-scheduler";
+import { decideAutomaticHostRecovery } from "./core/automatic-host-recovery-policy";
 import { projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair } from "./core/host-layout-projection";
 import { HostWorkspaceArchive } from "./persistence/host-workspace-archive";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
@@ -114,6 +115,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private continuityScheduler?: WorkspaceContinuityScheduler;
   private lastAutomaticWorkspaceKey?: string;
   private automaticGenerationsSincePrune = 0;
+  private initialHostDiskLayout?: Record<string, unknown>;
+  private initialHostDiskModifiedAt?: number;
+  private automaticHostRecoveryAttempted = false;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -496,6 +500,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       const fileInfo = await stat(workspacePath);
       if (fileInfo.size > 0 && fileInfo.size <= 32 * 1024 * 1024) {
         const diskLayout = JSON.parse(await readFile(workspacePath, "utf8")) as Record<string, unknown>;
+        this.initialHostDiskLayout = diskLayout;
+        this.initialHostDiskModifiedAt = fileInfo.mtimeMs;
         await this.hostWorkspaceArchive.archive(diskLayout, this.previousSessionCheckpoint, "startup");
       }
     } catch (error) {
@@ -960,10 +966,86 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     }
   }
 
+  /**
+   * Seamlessly recover work only when the local automatic snapshot is known
+   * to be newer than the disk layout, and the host has loaded an unchanged
+   * subset. Legitimate newer user changes always win.
+   *
+   * No UI confirmation is needed for this narrow, proof-based case. We never
+   * attempt automatic pop-out reconstruction on incompatible host versions.
+   */
+  private async recoverProvenStaleHostWorkspace(): Promise<void> {
+    if (this.automaticHostRecoveryAttempted) return;
+    this.automaticHostRecoveryAttempted = true;
+    const diskLayout = this.initialHostDiskLayout;
+    const diskModifiedAt = this.initialHostDiskModifiedAt;
+    this.initialHostDiskLayout = undefined;
+    this.initialHostDiskModifiedAt = undefined;
+    if (!diskLayout || diskModifiedAt === undefined || this.unloading) return;
+    try {
+      const summaries = (await this.hostWorkspaceArchive.list())
+        .filter((point) => point.reason === "automatic");
+      const newest = summaries[0];
+      if (!newest) return;
+      const saved = await this.hostWorkspaceArchive.load(newest.id, "automatic");
+      if (!saved) return;
+      const before = this.app.workspace.getLayout();
+      const decision = decideAutomaticHostRecovery({
+        candidateLayout: saved.layout,
+        candidateCheckpoint: saved.checkpoint,
+        candidateCreatedAt: newest.archivedAt,
+        diskLayout,
+        diskModifiedAt,
+        currentLayout: before,
+        now: Date.now(),
+        startupMode: this.core.settings().startupBehavior,
+      });
+      if (!decision.restore || this.unloading) return;
+
+      // Preserve the currently loaded host layout before any attempt to
+      // replace it. An archive write failure must block automatic repair.
+      await this.hostWorkspaceArchive.archive(before,
+        this.core.state.sessionCheckpoint, "startup");
+      // Check again: another plugin may have mutated the workspace while
+      // the independent safety snapshot was being committed.
+      const latest = this.app.workspace.getLayout();
+      const changed = compareHostWorkspaces(
+        projectHostWorkspace(before), projectHostWorkspace(latest));
+      if (changed.structureChanged || this.unloading) return;
+
+      try {
+        await this.app.workspace.changeLayout(saved.layout);
+      } catch (error) {
+        console.warn("Unified Browser Core: automatic layout replay failed", error);
+      }
+      const actual = projectHostWorkspace(this.app.workspace.getLayout());
+      const expected = projectHostWorkspace(saved.layout);
+      if (actual.structureHash !== expected.structureHash) {
+        // A partial replay must not replace an otherwise usable workspace.
+        try {
+          await this.app.workspace.changeLayout(before);
+        } catch (error) {
+          console.warn("Unified Browser Core: automatic layout rollback failed", error);
+        }
+        return;
+      }
+      this.previousSessionCheckpoint = cloneSessionCheckpoint(saved.checkpoint);
+      this.core.setSessionCheckpoint(cloneSessionCheckpoint(saved.checkpoint));
+      this.lastAutomaticWorkspaceKey = newest.id;
+      // Obsidian owns normal save scheduling; never run its quit-time writer.
+      void this.app.workspace.requestSaveLayout();
+    } catch (error) {
+      console.warn("Unified Browser Core: automatic continuity assessment failed", error);
+    }
+  }
+
   private async initializeLayout(): Promise<void> {
     if (this.sessionCheckpointArmed || this.layoutInitializationInProgress) return;
     this.layoutInitializationInProgress = true;
     try {
+      // Only at the initial layout-ready boundary, before this plugin starts
+      // reopening tabs or considering the newly loaded host state authoritative.
+      await this.recoverProvenStaleHostWorkspace();
       const typedBrowserLeaves = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE);
       const usableBrowserLeaves = typedBrowserLeaves.filter((leaf) => leaf.view instanceof BrowserView);
 
