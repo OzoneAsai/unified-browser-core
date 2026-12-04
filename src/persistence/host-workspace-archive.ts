@@ -6,7 +6,7 @@ import { cloneSessionCheckpoint } from "../core/session-restore";
 import { semanticSessionFingerprint } from "./session-recovery-archive";
 import { projectHostWorkspace } from "../core/host-layout-projection";
 
-export type HostWorkspaceSource = "startup" | "manual";
+export type HostWorkspaceSource = "startup" | "manual" | "automatic";
 export interface HostWorkspaceArchiveSummary {
   id: string;
   reason: HostWorkspaceSource;
@@ -33,7 +33,7 @@ interface PersistedHostWorkspace extends HostWorkspaceArchiveData {
   contentSha256: string;
 }
 
-const FILE_RE = /^workspace-(startup|manual)-([a-f0-9]{64})\.json$/;
+const FILE_RE = /^workspace-(startup|manual|automatic)-([a-f0-9]{64})\.json$/;
 const MAX_BYTES = 32 * 1024 * 1024;
 function hash(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -119,6 +119,51 @@ export class HostWorkspaceArchive {
       if (entry) summaries.push(HostWorkspaceArchive.summary(entry));
     }
     return summaries.sort((a, b) => b.archivedAt - a.archivedAt);
+  }
+
+  /**
+   * Limit only automatic generations. Startup/manual recovery points and
+   * invalid/unrecognised files are never removed here. Keep recent generations
+   * densely, and progressively thinner hourly/daily history.
+   */
+  async pruneAutomatic(maximum = 64): Promise<number> {
+    if (!Number.isInteger(maximum) || maximum < 4) throw new Error("Invalid archive retention limit");
+    const candidates = (await this.list()).filter((item) => item.reason === "automatic");
+    if (candidates.length <= maximum) return 0;
+    const now = Date.now();
+    const keep = new Set<string>();
+    const buckets = new Set<string>();
+    for (const point of candidates) {
+      if (keep.size >= maximum) break;
+      const age = Math.max(0, now - point.archivedAt);
+      if (keep.size < 8) {
+        keep.add(point.id);
+        continue;
+      }
+      let bucket: string;
+      if (age <= 2 * 60 * 60_000) bucket = "recent:" + Math.floor(point.archivedAt / (5 * 60_000));
+      else if (age <= 2 * 24 * 60 * 60_000) bucket = "hourly:" + Math.floor(point.archivedAt / (60 * 60_000));
+      else bucket = "daily:" + Math.floor(point.archivedAt / (24 * 60 * 60_000));
+      if (!buckets.has(bucket)) {
+        keep.add(point.id);
+        buckets.add(bucket);
+      }
+    }
+    let removed = 0;
+    for (const point of candidates) {
+      if (keep.has(point.id)) continue;
+      // Revalidation prevents deleting an unrelated file renamed into the
+      // expected location between enumeration and pruning.
+      const file = `workspace-automatic-${point.id}.json`;
+      if (!(await this.read(file))) continue;
+      try {
+        await unlink(join(this.root, file));
+        removed++;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    return removed;
   }
 
   async load(id: string, reason: HostWorkspaceSource): Promise<HostWorkspaceArchiveData | null> {

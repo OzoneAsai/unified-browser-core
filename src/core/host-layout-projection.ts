@@ -150,6 +150,9 @@ export function projectHostWorkspace(layout: Record<string, unknown>): HostWorks
 
   const structure: Record<string, unknown> = {};
   for (const region of REGIONS) structure[region] = visit(layout[region], region, "");
+  // Obsidian serializes the ribbon separately from view leaves. Changes to
+  // its visibility belong to the workspace, not just plugin settings.
+  structure["left-ribbon"] = canonical(layout["left-ribbon"] ?? null);
   return {
     structureHash: sha({ structure, activePosition }),
     activePosition,

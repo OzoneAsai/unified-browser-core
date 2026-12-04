@@ -1,6 +1,7 @@
 import "./check-ux-ui-contract.mjs";
 import "./check-home-block-namespace.mjs";
 import "./check-workspace-quit-contract.mjs";
+import "./check-no-interruption-continuity.mjs";
 import esbuild from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -101,6 +102,34 @@ try {
     outfile: pairedWorkspaceBundle,
   });
   await import(pathToFileURL(pairedWorkspaceBundle).href);
+  const automaticContinuityBundle = join(dir, "workspace-continuity-scheduler.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/workspace-continuity-scheduler-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: automaticContinuityBundle,
+  });
+  await import(pathToFileURL(automaticContinuityBundle).href);
+  const autoRecoveryPolicyBundle = join(dir, "automatic-host-recovery-policy.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/automatic-host-recovery-policy-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: autoRecoveryPolicyBundle,
+  });
+  await import(pathToFileURL(autoRecoveryPolicyBundle).href);
+  const autoRecoveryActionBundle = join(dir, "automatic-host-recovery-action.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/automatic-host-recovery-action-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: autoRecoveryActionBundle,
+  });
+  await import(pathToFileURL(autoRecoveryActionBundle).href);
+  const startupBrowserPolicyBundle = join(dir, "startup-browser-recovery-policy.mjs");
+  await esbuild.build({
+    entryPoints: ["tests/startup-browser-recovery-policy-smoke.ts"],
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    outfile: startupBrowserPolicyBundle,
+  });
+  await import(pathToFileURL(startupBrowserPolicyBundle).href);
   const pickerOutfile = join(dir, "folder-picker.mjs");
   await esbuild.build({
     entryPoints: ["tests/bookmark-folder-picker.ts"], bundle: true, platform: "node", format: "esm", target: "node22", outfile: pickerOutfile,
