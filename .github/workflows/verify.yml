@@ -31,3 +31,14 @@ jobs:
         run: npm run build:hello
       - name: Verify TypeScript, smoke tests, passwords and release build
         run: npm run verify
+      - name: Upload verified preview bundle
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubc-verified-preview-${{ github.run_id }}
+          path: |
+            dist/main.js
+            dist/manifest.json
+            dist/styles.css
+          if-no-files-found: error
+          retention-days: 7
