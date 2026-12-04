@@ -41,6 +41,9 @@ assert.match(methods.get("captureSessionCheckpoint"),
 assert.doesNotMatch(methods.get("prepareForShutdown"),
   /captureSessionCheckpoint\s*\(/,
   "Shutdown must not treat Obsidian's pop-out/window teardown as intentional tab closure");
+assert.match(methods.get("restorePreviousSession"),
+  /reveal:\s*notify/, "Background startup tab repair must not steal focus");
+
 
 const manualCommands = [];
 function commands(node) {
