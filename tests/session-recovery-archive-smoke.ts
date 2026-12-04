@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserSessionCheckpoint } from "../src/core/model";
@@ -108,6 +108,12 @@ try {
     "Concurrent same-generation archives must be idempotent");
   assert.equal(attempts.filter((result) => result.status === "fulfilled" && result.value.created).length, 1,
     "Exactly one caller creates the generation");
+  const oversizedPath = join(folder, `checkpoint-manual-${"a".repeat(64)}.json`);
+  const oversized = await open(oversizedPath, "wx");
+  await oversized.truncate(16 * 1024 * 1024 + 1);
+  await oversized.close();
+  assert.ok(!(await archive.list()).some((entry) => entry.id === "a".repeat(64)),
+    "Oversized archive files must be rejected before being loaded into memory");
   console.log("Session recovery archive integrity, deduplication, provenance and corruption tests passed");
 } finally {
   await rm(folder, { force: true, recursive: true });
