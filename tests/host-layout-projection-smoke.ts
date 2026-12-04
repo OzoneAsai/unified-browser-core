@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  projectHostWorkspace, compareHostWorkspaces,
+  projectHostWorkspace, compareHostWorkspaces, assessHostBrowserPair,
 } from "../src/core/host-layout-projection";
 
 function browser(id: string, url: string) {
@@ -40,6 +40,34 @@ function layout(): Record<string, unknown> {
 }
 const before = layout();
 const baseline = projectHostWorkspace(before);
+const checkpoint = {
+  capturedAt: 100,
+  leaves: ["a", "b", "c"].map((id) => ({
+    sourceLifecycleId: id,
+    url: "https://example.test/" + id,
+    containerId: "default",
+    pinned: false,
+    manualRetention: "default" as const,
+  })),
+};
+const coherent = assessHostBrowserPair(before, checkpoint);
+assert.deepEqual({
+  host: coherent.hostBrowserLeaves, checkpoint: coherent.checkpointLeaves,
+  missing: coherent.missingInHost, divergent: coherent.divergent,
+  notRecorded: coherent.unrepresentedHost,
+}, { host: 3, checkpoint: 3, missing: 0, divergent: 0, notRecorded: 0 });
+
+const staleBrowserCheckpoint = JSON.parse(JSON.stringify(checkpoint));
+staleBrowserCheckpoint.leaves[0].url = "https://older.example";
+assert.equal(assessHostBrowserPair(before, staleBrowserCheckpoint).divergent, 1);
+assert.equal(assessHostBrowserPair(before, staleBrowserCheckpoint).missingInHost, 0);
+const partialHost = JSON.parse(JSON.stringify(before));
+partialHost.main.children[0].children.splice(1, 1);
+assert.equal(assessHostBrowserPair(partialHost, checkpoint).missingInHost, 1);
+const extraHost = JSON.parse(JSON.stringify(before));
+extraHost.main.children[0].children.push(browser("new", "https://example.test/new"));
+assert.equal(assessHostBrowserPair(extraHost, checkpoint).unrepresentedHost, 1);
+
 assert.equal(baseline.leafCount, 5);
 assert.equal(baseline.browserLeafCount, 3);
 assert.equal(baseline.floatingLeafCount, 1);
