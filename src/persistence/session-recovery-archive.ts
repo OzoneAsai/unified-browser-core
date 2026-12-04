@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserSessionCheckpoint } from "../core/model";
 import { cloneSessionCheckpoint } from "../core/session-restore";
@@ -108,16 +108,34 @@ export class SessionRecoveryArchive {
       throw new Error("Browser checkpoint exceeds archive size limit");
     }
 
-    // Exclusive creation never replaces a prior file. Incomplete writes are
-    // detected on read; those cannot become recovery candidates.
+    // Write a private staging file and sync it before linking it into place.
+    // A same-volume hard link is atomic and fails if the destination already
+    // exists. Concurrent writers cannot see a partial published generation.
+    const target = join(this.root, filename);
+    const staging = join(this.root, `.pending-${randomUUID()}.tmp`);
+    let created = false;
     try {
-      await writeFile(join(this.root, filename), encoded, { encoding: "utf8", flag: "wx" });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const file = await open(staging, "wx");
+      try {
+        await file.writeFile(encoded, { encoding: "utf8" });
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      try {
+        await link(staging, target);
+        created = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    } finally {
+      await unlink(staging).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
     }
     const verified = await this.read(filename);
     if (!verified) throw new Error("Browser checkpoint archive verification failed");
-    return { summary: this.summary(verified), created: verified.archivedAt === entry.archivedAt };
+    return { summary: this.summary(verified), created };
   }
 
   /** Full checkpoint data is returned only on explicit, validated selection. */
