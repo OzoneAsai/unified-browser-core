@@ -38,6 +38,9 @@ assert.match(methods.get("recoverProvenStaleHostWorkspace"),
   /applyProvenAutomaticHostRecovery/, "The only automatic host replay must use the rollback-safe transaction");
 assert.match(methods.get("captureSessionCheckpoint"),
   /semanticSessionFingerprint/, "Avoid repeating writes for unchanged browser checkpoints");
+assert.doesNotMatch(methods.get("prepareForShutdown"),
+  /captureSessionCheckpoint\s*\(/,
+  "Shutdown must not treat Obsidian's pop-out/window teardown as intentional tab closure");
 
 const manualCommands = [];
 function commands(node) {
