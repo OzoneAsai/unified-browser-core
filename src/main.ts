@@ -50,6 +50,7 @@ import type {
 } from "./core/model";
 import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
 import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
+import { projectHostWorkspace } from "./core/host-layout-projection";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
 import { BROWSER_VIEW_TYPE, BrowserView } from "./ui/browser-view";
@@ -161,6 +162,22 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     }
     this.addCommand({ id: "open-passwords", name: t("Open password vault"), callback: () => this.openBrowser({ url: "browser://passwords" }) });
     this.addCommand({ id: "lock-passwords", name: t("Lock password vault"), callback: () => this.passwords.lock() });
+    this.addCommand({
+      id: "inspect-workspace-continuity",
+      name: t("Inspect Obsidian workspace continuity"),
+      callback: () => {
+        if (!this.app.workspace.layoutReady) return;
+        const projected = projectHostWorkspace(this.app.workspace.getLayout());
+        new Notice(t(
+          "Workspace: {all} views, {browser} browser tabs, {floating} floating views, {windows} pop-out containers.",
+          {
+            all: projected.leafCount, browser: projected.browserLeafCount,
+            floating: projected.floatingLeafCount,
+            windows: projected.windowContainerCount,
+          },
+        ), 10000);
+      },
+    });
     this.addCommand({
       id: "inspect-session-recovery",
       name: t("Inspect browser session recovery"),
