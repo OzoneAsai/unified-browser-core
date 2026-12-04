@@ -86,6 +86,9 @@ function compare(change: (value: Record<string, any>) => void) {
   return compareHostWorkspaces(baseline, projectHostWorkspace(candidate));
 }
 assert.equal(compare(() => {}).structureChanged, false);
+const changedRibbon = compare((l) => { l["left-ribbon"] = { hidden: true }; });
+assert.equal(changedRibbon.structureChanged, true,
+  "A ribbon visibility change is part of the complete Obsidian workspace");
 assert.equal(compare((l) => {
   l.left.children[0].children[0].state.state = {
     sortOrder: "byScore",
