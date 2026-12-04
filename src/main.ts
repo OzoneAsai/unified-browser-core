@@ -56,6 +56,7 @@ import { promptPermission } from "./ui/permission-prompt";
 import { confirmAction } from "./ui/confirm-modal";
 import { TabSearchModal } from "./ui/tab-search-modal";
 import { HybridBrowserPersistence, type HistoryVersionSummary } from "./persistence/hybrid-persistence";
+import { SessionRecoveryArchive } from "./persistence/session-recovery-archive";
 import type { WebviewElement } from "./ui/webview-types";
 import { PasswordVault } from "./passwords/vault";
 import { FileSystemAdapter } from "obsidian";
@@ -100,6 +101,7 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private replacingEmptyLeaf = false;
   private surfingMigrationRunning = false;
   private previousSessionCheckpoint: BrowserSessionCheckpoint = { capturedAt: 0, leaves: [] };
+  private sessionRecoveryArchive!: SessionRecoveryArchive;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -142,6 +144,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   async onload(): Promise<void> {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Password vault requires a local desktop vault");
+    this.sessionRecoveryArchive = new SessionRecoveryArchive(join(
+      adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "recovery-checkpoints",
+    ));
     this.passwords = new PasswordVault(join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "password-vault.json"));
     await this.passwords.load();
     this.register(() => this.passwords.dispose());
@@ -164,6 +169,39 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
           `${plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length} duplicates.`,
           10000,
         );
+      },
+    });
+    this.addCommand({
+      id: "save-session-recovery-point",
+      name: t("Save a browser session recovery point"),
+      callback: async () => {
+        if (!this.app.workspace.layoutReady) return;
+        this.captureSessionCheckpoint();
+        try {
+          await this.core.flush();
+          const saved = await this.sessionRecoveryArchive.archive(
+            this.core.state.sessionCheckpoint, "manual",
+          );
+          new Notice(saved.created
+            ? t("Browser session recovery point saved.")
+            : t("This browser session recovery point is already saved."));
+        } catch (error) {
+          console.warn("Unified Browser Core: failed to save recovery checkpoint", error);
+          new Notice(t("Could not save browser session recovery point."));
+        }
+      },
+    });
+    this.addCommand({
+      id: "list-session-recovery-points",
+      name: t("List browser session recovery points"),
+      callback: async () => {
+        try {
+          const saved = await this.sessionRecoveryArchive.list();
+          new Notice(t("{count} browser session recovery point(s) preserved.", { count: saved.length }));
+        } catch (error) {
+          console.warn("Unified Browser Core: failed to list recovery checkpoints", error);
+          new Notice(t("Could not read browser session recovery points."));
+        }
       },
     });
     this.homeAdapter = new ObsidianHomeAdapter(this.app);
@@ -217,6 +255,15 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       console.warn("Unified Browser Core: Vault bookmark sync initialization failed", error));
     if ((raw?.version ?? 0) !== state.version) this.core.scheduleSave();
     this.previousSessionCheckpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
+    // Keep the previously persisted checkpoint independently before any
+    // startup reconciliation can replace the single live checkpoint.
+    if (this.previousSessionCheckpoint.leaves.length) {
+      try {
+        await this.sessionRecoveryArchive.archive(this.previousSessionCheckpoint, "startup");
+      } catch (error) {
+        console.warn("Unified Browser Core: startup checkpoint archive failed", error);
+      }
+    }
     this.api = new BrowserPublicApi(
       {
         open: (url, options) => this.openFromApi(url, options),
