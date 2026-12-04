@@ -500,7 +500,9 @@ export class HybridBrowserPersistence {
 /** Materialize every lightweight domain before the IndexedDB heavy-state commit.
  * Keep this mapping exhaustive for state excluded from HeavyState. */
 export function serializeLightweightState(state: BrowserCoreState, revision: number): PersistedLightState {
-  return {
+  // A typed, exhaustive shape makes future BrowserCoreState additions fail
+  // typecheck if they are not classified as either heavy or lightweight.
+  const light = {
     version: state.version,
     settings: state.settings,
     siteZoom: state.siteZoom,
@@ -513,9 +515,8 @@ export function serializeLightweightState(state: BrowserCoreState, revision: num
     surfingMigration: state.surfingMigration,
     vaultBookmarkMirror: state.vaultBookmarkMirror,
     browserTabTree: state.browserTabTree,
-    __hybridRevision: revision,
-    __hybridHeavyFallback: false,
-  };
+  } satisfies Omit<BrowserCoreState, keyof HeavyState>;
+  return { ...light, __hybridRevision: revision, __hybridHeavyFallback: false };
 }
 
 function normalizeHeavyEnvelope(value: unknown): HeavyEnvelope | null {
