@@ -30,6 +30,8 @@ export interface HostWorkspaceDifference {
   missingLeaves: number;
   newLeaves: number;
   movedLeaves: number;
+  changedBrowserLeaves: number;
+  changedForeignLeaves: number;
   missingBrowserLeaves: number;
   missingForeignLeaves: number;
   ambiguousIdentities: number;
@@ -72,10 +74,11 @@ function leafContent(viewType: string, state: JsonRecord): unknown {
       transientIndex: state.transientIndex,
     };
   }
-  if (viewType === "markdown") return { file: state.file, mode: state.mode };
-  if (typeof state.url === "string") return { url: state.url };
-  if (typeof state.file === "string") return { file: state.file };
-  return null;
+  // Other plugins own their state. Preserve the meaning of search queries,
+  // editor mode, bookmarks and plugin-specific UI properties without trying
+  // to interpret them. Only transient titles and icon caches are excluded.
+  return Object.fromEntries(Object.entries(state)
+    .filter(([key]) => key !== "title" && key !== "faviconDataUrl"));
 }
 
 function leafKey(node: JsonRecord, viewType: string, state: JsonRecord):
@@ -173,6 +176,8 @@ export function compareHostWorkspaces(
   let missingLeaves = 0;
   let newLeaves = 0;
   let movedLeaves = 0;
+  let changedBrowserLeaves = 0;
+  let changedForeignLeaves = 0;
   let missingBrowserLeaves = 0;
   let missingForeignLeaves = 0;
   let ambiguousIdentities = 0;
@@ -189,17 +194,20 @@ export function compareHostWorkspaces(
       else missingForeignLeaves++;
     } else if (!before.length && after.length === 1) {
       newLeaves++;
-    } else if (before.length === 1 && after.length === 1
-      && (before[0]!.position !== after[0]!.position
-        || before[0]!.region !== after[0]!.region)) {
-      movedLeaves++;
+    } else if (before.length === 1 && after.length === 1) {
+      if (before[0]!.position !== after[0]!.position
+        || before[0]!.region !== after[0]!.region) movedLeaves++;
+      if (before[0]!.contentHash !== after[0]!.contentHash) {
+        if (before[0]!.viewType === "unified-browser-core-view") changedBrowserLeaves++;
+        else changedForeignLeaves++;
+      }
     }
   }
   return {
     structureChanged: previous.structureHash !== current.structureHash,
     activePositionChanged: previous.activePosition !== current.activePosition,
-    missingLeaves, newLeaves, movedLeaves, missingBrowserLeaves,
-    missingForeignLeaves, ambiguousIdentities,
+    missingLeaves, newLeaves, movedLeaves, changedBrowserLeaves, changedForeignLeaves,
+    missingBrowserLeaves, missingForeignLeaves, ambiguousIdentities,
     popupLeafCountChanged: previous.floatingLeafCount !== current.floatingLeafCount,
     windowContainerCountChanged: previous.windowContainerCount !== current.windowContainerCount,
   };
