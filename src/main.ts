@@ -48,7 +48,8 @@ import type {
   HistoryGraphState,
   PermissionDecision,
 } from "./core/model";
-import { cloneSessionCheckpoint, pendingSessionLeaves } from "./core/session-restore";
+import { cloneSessionCheckpoint, planSessionReconciliation } from "./core/session-restore";
+import { recoverMissingSessionTabs } from "./core/session-recovery-actions";
 import { resolveTabLayoutPolicy } from "./tabs/tab-layout-policy";
 import { BrowserSettingTab } from "./settings/settings-tab";
 import { BROWSER_VIEW_TYPE, BrowserView } from "./ui/browser-view";
@@ -56,6 +57,8 @@ import { promptPermission } from "./ui/permission-prompt";
 import { confirmAction } from "./ui/confirm-modal";
 import { TabSearchModal } from "./ui/tab-search-modal";
 import { HybridBrowserPersistence, type HistoryVersionSummary } from "./persistence/hybrid-persistence";
+import { SessionRecoveryArchive } from "./persistence/session-recovery-archive";
+import { chooseSessionRecoveryPoint } from "./ui/session-recovery-picker";
 import type { WebviewElement } from "./ui/webview-types";
 import { PasswordVault } from "./passwords/vault";
 import { FileSystemAdapter } from "obsidian";
@@ -100,6 +103,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   private replacingEmptyLeaf = false;
   private surfingMigrationRunning = false;
   private previousSessionCheckpoint: BrowserSessionCheckpoint = { capturedAt: 0, leaves: [] };
+  private sessionRecoveryArchive!: SessionRecoveryArchive;
+  private manualRecoveryInProgress = false;
 
   getPublicApi(): BrowserPublicApi {
     return this.api;
@@ -142,6 +147,9 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
   async onload(): Promise<void> {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Password vault requires a local desktop vault");
+    this.sessionRecoveryArchive = new SessionRecoveryArchive(join(
+      adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "recovery-checkpoints",
+    ));
     this.passwords = new PasswordVault(join(adapter.getBasePath(), this.app.vault.configDir, "plugins", this.manifest.id, "password-vault.json"));
     await this.passwords.load();
     this.register(() => this.passwords.dispose());
@@ -153,6 +161,131 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     }
     this.addCommand({ id: "open-passwords", name: t("Open password vault"), callback: () => this.openBrowser({ url: "browser://passwords" }) });
     this.addCommand({ id: "lock-passwords", name: t("Lock password vault"), callback: () => this.passwords.lock() });
+    this.addCommand({
+      id: "inspect-session-recovery",
+      name: t("Inspect browser session recovery"),
+      callback: () => {
+        const plan = this.currentSessionReconciliationPlan();
+        new Notice(t(
+          "Browser session: {matched} matched, {missing} missing, {conflicting} conflicting, {unverified} unverified, {duplicates} duplicates.",
+          {
+            matched: plan.equivalent.length, missing: plan.missing.length,
+            conflicting: plan.divergent.length, unverified: plan.unverified.length,
+            duplicates: plan.duplicateCheckpointSourceIds.length + plan.duplicateLiveSourceIds.length,
+          },
+        ), 10000);
+      },
+    });
+    this.addCommand({
+      id: "save-session-recovery-point",
+      name: t("Save a browser session recovery point"),
+      callback: async () => {
+        if (!this.app.workspace.layoutReady) return;
+        this.captureSessionCheckpoint();
+        try {
+          await this.core.flush();
+          const saved = await this.sessionRecoveryArchive.archive(
+            this.core.state.sessionCheckpoint, "manual",
+          );
+          new Notice(saved.created
+            ? t("Browser session recovery point saved.")
+            : t("This browser session recovery point is already saved."));
+        } catch (error) {
+          console.warn("Unified Browser Core: failed to save recovery checkpoint", error);
+          new Notice(t("Could not save browser session recovery point."));
+        }
+      },
+    });
+    this.addCommand({
+      id: "list-session-recovery-points",
+      name: t("List browser session recovery points"),
+      callback: async () => {
+        try {
+          const saved = await this.sessionRecoveryArchive.list();
+          new Notice(t("{count} browser session recovery point(s) preserved.", { count: saved.length }));
+        } catch (error) {
+          console.warn("Unified Browser Core: failed to list recovery checkpoints", error);
+          new Notice(t("Could not read browser session recovery points."));
+        }
+      },
+    });
+    this.addCommand({
+      id: "recover-missing-session-tabs",
+      name: t("Recover missing tabs from a saved browser session"),
+      callback: async () => {
+        if (this.manualRecoveryInProgress) {
+          new Notice(t("Browser session recovery is already running."));
+          return;
+        }
+        this.manualRecoveryInProgress = true;
+        try {
+          if (!this.app.workspace.layoutReady) return;
+          const summaries = await this.sessionRecoveryArchive.list();
+          if (!summaries.length) {
+            new Notice(t("No saved browser session recovery points are available."));
+            return;
+          }
+          const chosen = await chooseSessionRecoveryPoint(this.app, summaries);
+          if (!chosen) return;
+          const checkpoint = await this.sessionRecoveryArchive.load(chosen.id, chosen.reason);
+          if (!checkpoint) {
+            new Notice(t("The selected browser session could not be verified."));
+            return;
+          }
+          let plan = this.currentSessionReconciliationPlan(checkpoint);
+          if (!plan.missing.length) {
+            new Notice(t("No missing tabs to recover. Existing tabs will not be overwritten."));
+            return;
+          }
+          const confirmed = await confirmAction(this.app,
+            t("Recover missing browser tabs"),
+            t("{count} missing browser tab(s) can be reopened. Existing tabs will not be replaced. Original window positions may not be restored.", { count: plan.missing.length }),
+            t("Open missing tabs"));
+          if (!confirmed || this.unloading) return;
+          const result = await recoverMissingSessionTabs({
+            checkpoint,
+            observe: () => this.liveSessionRepresentations(),
+            backup: async () => {
+              // Current work is durably preserved before the first new tab.
+              await this.sessionRecoveryArchive.archive(this.core.state.sessionCheckpoint, "manual");
+            },
+            open: async (saved) => {
+              const leaf = await this.openBrowser({
+                url: saved.url, containerId: saved.containerId,
+                restoredFromLeafId: saved.sourceLifecycleId, reveal: false,
+                state: {
+                  title: saved.title, faviconDataUrl: saved.faviconDataUrl,
+                  pinned: saved.pinned, manualRetention: saved.manualRetention,
+                  siteAssignmentBypassOrigin: saved.siteAssignmentBypassOrigin,
+                  siteAssignmentBypassReason: saved.siteAssignmentBypassReason,
+                  internalSurface: saved.internalSurface,
+                  transientHistory: saved.transientHistory, transientIndex: saved.transientIndex,
+                },
+              });
+              leaf.setPinned(saved.pinned);
+            },
+            shouldStop: () => this.unloading,
+          });
+          if (!this.unloading && (result.restored || result.failed)) {
+            this.captureSessionCheckpoint();
+            this.app.workspace.requestSaveLayout();
+            await this.core.flush();
+          }
+          if (result.failed) {
+            console.warn("Unified Browser Core: some saved browser tabs could not be reopened",
+              result.failed);
+          }
+          new Notice(t("Recovered {restored} browser tab(s); {failed} could not be opened.", {
+            restored: result.restored, failed: result.failed,
+          }));
+        } catch (error) {
+          console.warn("Unified Browser Core: browser session recovery failed", error);
+          new Notice(t("Browser session recovery could not be completed."));
+        } finally {
+          this.manualRecoveryInProgress = false;
+        }
+      },
+    });
     this.homeAdapter = new ObsidianHomeAdapter(this.app);
     this.registerMarkdownCodeBlockProcessor("ubc-search-bar", (source, el, ctx) => {
       ctx.addChild(new EmbeddedHomeSearch(el, this, source));
@@ -204,6 +337,15 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       console.warn("Unified Browser Core: Vault bookmark sync initialization failed", error));
     if ((raw?.version ?? 0) !== state.version) this.core.scheduleSave();
     this.previousSessionCheckpoint = cloneSessionCheckpoint(this.core.state.sessionCheckpoint);
+    // Keep the previously persisted checkpoint independently before any
+    // startup reconciliation can replace the single live checkpoint.
+    if (this.previousSessionCheckpoint.leaves.length) {
+      try {
+        await this.sessionRecoveryArchive.archive(this.previousSessionCheckpoint, "startup");
+      } catch (error) {
+        console.warn("Unified Browser Core: startup checkpoint archive failed", error);
+      }
+    }
     this.api = new BrowserPublicApi(
       {
         open: (url, options) => this.openFromApi(url, options),
@@ -624,8 +766,8 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
       this.app.workspace.on("quit", (tasks) => {
         this.prepareForShutdown();
         tasks.addPromise(this.core.flush());
-        this.app.workspace.requestSaveLayout();
-        tasks.addPromise(Promise.resolve(this.app.workspace.requestSaveLayout.run()));
+        // Obsidian owns layout persistence while quitting. Forcing the
+        // debounced host layout writer here can discard pop-out windows.
         tasks.addPromise(this.managedWebviewBackend.prepareForShutdown());
       }),
     );
@@ -1179,18 +1321,26 @@ export default class UnifiedBrowserCorePlugin extends Plugin {
     await this.core.flush();
   }
 
-  private pendingPreviousSessionLeaves() {
-    const liveRepresentations = this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).flatMap((leaf) => {
+  private liveSessionRepresentations() {
+    return this.app.workspace.getLeavesOfType(BROWSER_VIEW_TYPE).map((leaf) => {
+      // A deferred view has not constructed a BrowserView: ask Obsidian for its saved state.
       const state = (leaf.view instanceof BrowserView
         ? leaf.view.getState()
-        : leaf.getViewState().state) as BrowserLeafViewState;
-      if (!state?.lifecycleId) return [];
-      return [{
-        lifecycleId: state.lifecycleId,
-        restoredFromLeafId: state.sessionSourceLeafId ?? state.restoredFromLeafId,
-      }];
+        : leaf.getViewState().state) as BrowserLeafViewState | undefined;
+      return {
+        lifecycleId: state?.lifecycleId ?? "",
+        restoredFromLeafId: state?.sessionSourceLeafId ?? state?.restoredFromLeafId,
+        state,
+      };
     });
-    return pendingSessionLeaves(this.previousSessionCheckpoint, liveRepresentations);
+  }
+
+  private currentSessionReconciliationPlan(checkpoint = this.previousSessionCheckpoint) {
+    return planSessionReconciliation(checkpoint, this.liveSessionRepresentations());
+  }
+
+  private pendingPreviousSessionLeaves() {
+    return this.currentSessionReconciliationPlan().missing;
   }
 
   applyTabStyle(): void {
